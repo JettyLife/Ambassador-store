@@ -24,7 +24,7 @@ const DIVISION_NAME = process.env.AM_DIVISION_NAME || "MARKETING / PROMO";
 const SOURCE_FIELD = process.env.AM_SOURCE_FIELD || "source";   // order header field that holds Source
 const SOURCE_VALUE = process.env.AM_SOURCE_VALUE || "B2B";
 const DEFAULT_STATE = "NJ";
-const BUILD = "2026-10-06 volume check";
+const BUILD = "2026-12-03 clean shutdown";
 // Site password (Railway variable SITE_PASSWORD). Unset = no password. Changing it signs everyone out.
 const SITE_PASSWORD = process.env.SITE_PASSWORD || "";
 const AUTH_KEY = crypto.createHash("sha256").update("jas-auth:" + SITE_PASSWORD).digest();
@@ -1293,13 +1293,20 @@ async function cutScan() {   // every open, not-yet-shipped ambassador order lin
   return out;
 }
 async function getOrder(id) { const r = await amGet("orders/", [{ field: "order_id", operator: "=", value: String(id) }]); const o = r.find(x => String(x.order_id) === String(id)); if (!o) throw new Error("Order not found in AM"); return o; }
+async function poSpend(amb, po) {   // spend + allowance for the season of a given PO (orders can be from an earlier or later season)
+  const me2 = { ...amb, po }, s = seasonOfPo(po);
+  spentCache.delete(ambKey(me2));
+  const spent = (await seasonSpend(me2, true)).spent;
+  const allowance = po === amb.po ? Number(amb.a) : Number((amb.pa || {})[s && s.code] ?? amb.a);
+  return { spent, allowance };
+}
 async function cutApplyOne(amb, orderId) {   // delete the cut lines on one order, verify, re-approve if now within allowance
   const o = await getOrder(orderId), items = o.order_items || [], list = readCut().styles;
   const cut = items.filter(it => isCut(it.style_number, list) && !(Number(it.qty_picked || 0) > 0 || Number(it.qty_shipped || 0) > 0) && Number(it.qty || 0) - Number(it.qty_cxl || 0) > 0);
   if (!cut.length) return { orderId, removed: [], note: "Nothing left to remove" };
   const keep = items.filter(it => !cut.includes(it));
   const removed = cut.map(it => ({ style: it.style_number || "", desc: it.description || "", color: STYLE_COLOR[it.style_number] || it.attr_2 || "", size: it.size || "", qty: Number(it.qty || 0) - Number(it.qty_cxl || 0), price: Number(it.unit_price || 0) }));
-  let how = "";
+  let how = "", replacedBy = "";
   if (!keep.length) {   // every line is cut: cancel the whole order
     await amPut(`orders/${orderId}`, { order_id: String(orderId), credit_status: "Cancelled" });
     const back = await getOrder(orderId);
@@ -1307,28 +1314,45 @@ async function cutApplyOne(amb, orderId) {   // delete the cut lines on one orde
     how = "cancelled (every item was cut)";
   } else {
     const keepIds = keep.map(i => String(i.id)), cutIds = cut.map(i => String(i.id));
-    const body = keep.map(i => ({ id: String(i.id), sku_id: String(i.sku_id), qty: String(i.qty), unit_price: String(i.unit_price), warehouse_id: String(i.warehouse_id || o.warehouse_id) }));
-    let ok = false, last = "";
-    for (const shape of [{ order_items: body }, { items: body }]) {   // the order's lines minus the cut ones; result is read back either way
-      try { await amPut(`orders/${orderId}`, { order_id: String(orderId), ...shape }); } catch (e) { last = e.message; }
-      const now = (await getOrder(orderId)).order_items || [];
-      const gone = cutIds.every(id => !now.some(n => String(n.id) === id && Number(n.qty || 0) - Number(n.qty_cxl || 0) > 0));
-      const intact = keepIds.every(id => { const b = items.find(i => String(i.id) === id), n = now.find(x => String(x.id) === id); return n && Number(n.qty) === Number(b.qty); });
-      if (!intact) throw new Error(`Order ${orderId} changed unexpectedly. Check it in AM.`);
-      if (gone) { ok = true; break; }
+    const check = async (id = orderId) => { const now = (await getOrder(id)).order_items || [];
+      return { gone: cutIds.every(c => !now.some(n => String(n.id) === c && Number(n.qty || 0) - Number(n.qty_cxl || 0) > 0)),
+               intact: keepIds.every(k => { const b = items.find(x => String(x.id) === k), n = now.find(x => String(x.id) === k); return n && Number(n.qty) === Number(b.qty); }) }; };
+    // 1) line-level edit, if this AM account allows it (AM refuses line changes through PUT orders/)
+    let ok = false;
+    for (const id of cutIds) { try { await amPut(`order_items/${id}`, { id, qty_cxl: String(items.find(x => String(x.id) === id).qty) }); } catch (e) { break; } }
+    try { const c = await check(); if (!c.intact) throw new Error(`Order ${orderId} changed unexpectedly. Check it in AM.`); ok = c.gone; } catch (e) { if (/unexpectedly/.test(e.message)) throw e; }
+    if (ok) how = `${removed.reduce((n, r) => n + r.qty, 0)} unit(s) removed`;
+    else {
+      // 2) replace the order: a new order with the same header and only the kept lines, then cancel the original
+      const pick = k => o[k] != null && o[k] !== "" ? { [k]: String(o[k]) } : {};
+      const header = { customer_id: String(o.customer_id), customer_po: o.customer_po, warehouse_id: String(o.warehouse_id), division_id: String(o.division_id || ""),
+        [SOURCE_FIELD]: String(o[SOURCE_FIELD] || SOURCE_VALUE), pct_discount: String(o.pct_discount || "100"), credit_status: String(o.credit_status || "Approved"),
+        ...["date_start", "date_due", "terms_id", "ship_via", "ship_to_id", "name", "address_1", "address_2", "city", "state", "postal_code", "country", "phone", "email", "shipping_info", "attn"].reduce((a, k) => ({ ...a, ...pick(k) }), {}),
+        notes: `${o.notes ? o.notes + "\n" : ""}Replaces order ${orderId}: cut products removed (${removed.map(r => `${r.style} ${r.size}`).join(", ")}).` };
+      const lines = keep.map(it => ({ sku_id: String(it.sku_id), qty: String(Number(it.qty || 0) - Number(it.qty_cxl || 0)), unit_price: String(it.unit_price), warehouse_id: String(it.warehouse_id || o.warehouse_id) })).filter(l => Number(l.qty) > 0);
+      const res = await amPost("orders/", { header, items: lines });
+      const created = Array.isArray(res) ? res[0] : res, newId = String(created?.order_id || "");
+      if (!newId) throw new Error("AM didn't create the replacement order. Nothing changed.");
+      const nw = await getOrder(newId), got = (nw.order_items || []).reduce((n, x) => n + Number(x.qty || 0), 0), want = lines.reduce((n, l) => n + Number(l.qty), 0);
+      if (got !== want) { try { await amPut(`orders/${newId}`, { order_id: newId, credit_status: "Cancelled" }); } catch (e) {}
+        throw new Error(`The replacement order came out wrong (${got} of ${want} units), so it was cancelled. Order ${orderId} is unchanged.`); }
+      if (String(nw.credit_status) !== header.credit_status) { try { await amPut(`orders/${newId}`, { order_id: newId, credit_status: header.credit_status }); } catch (e) {} }
+      try { await amPut(`orders/${orderId}`, { order_id: String(orderId), credit_status: "Cancelled" }); if (String((await getOrder(orderId)).credit_status).toLowerCase() !== "cancelled") throw new Error("not cancelled"); }
+      catch (e) { try { await amPut(`orders/${newId}`, { order_id: newId, credit_status: "Cancelled" }); } catch (x) {}
+        throw new Error(`Couldn't cancel order ${orderId}, so the replacement ${newId} was cancelled too. Order ${orderId} is unchanged.`); }
+      replacedBy = newId;
+      how = `replaced by order ${newId} without the cut items (order ${orderId} cancelled)`;
     }
-    if (!ok) throw new Error(`AM didn't remove the lines${last ? ": " + last.slice(0, 120) : ""}. Nothing else on the order changed.`);
-    how = `${removed.reduce((n, r) => n + r.qty, 0)} unit(s) deleted`;
   }
   // back under the allowance → Approved
   let approved = false;
   if (String(o.credit_status || "") === "Pending" && keep.length) {
-    spentCache.delete(ambKey(amb)); const sp = await seasonSpend(amb, true);
-    if (sp.spent <= Number(amb.a) + 0.005) {
-      try { await amPut(`orders/${orderId}`, { order_id: String(orderId), credit_status: "Approved" }); approved = String((await getOrder(orderId)).credit_status) === "Approved"; } catch (e) {}
+    const sp = await poSpend(amb, o.customer_po), target = replacedBy || orderId;
+    if (sp.spent <= sp.allowance + 0.005) {
+      try { await amPut(`orders/${target}`, { order_id: String(target), credit_status: "Approved" }); approved = String((await getOrder(target)).credit_status) === "Approved"; } catch (e) {}
     }
   }
-  return { orderId, removed, how, approved };
+  return { orderId, removed, how, approved, replacedBy, po: o.customer_po };
 }
 async function cutApply(orderIds, byName) {
   const scan = await cutScan(), want = new Set((orderIds || []).map(String)), results = [];
@@ -1347,7 +1371,7 @@ async function cutApply(orderIds, byName) {
     histCache.delete(ambKey(amb)); spentCache.delete(ambKey(amb)); seasonsCache = null;
     if (!removed.length) continue;
     const freed = removed.reduce((n, r) => n + r.qty * r.price, 0);
-    let left = Number(amb.a); try { left = Number(amb.a) - (await seasonSpend(amb, true)).spent; } catch (e) {}
+    let left = Number(amb.a); try { const sp = await poSpend(amb, done.find(d => d.removed.length)?.po || amb.po); left = sp.allowance - sp.spent; } catch (e) {}
     // remember it for the ambassador's store banner
     const notes = readJson(path.join(DATA_DIR, "cut-notices.json"), {});
     notes[ambId] = { at: new Date().toISOString(), removed, freed, seen: false };
@@ -1482,7 +1506,7 @@ function send(res, status, body, type = "application/json") {
   res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", "X-Robots-Tag": "noindex" });
   res.end(typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body));
 }
-http.createServer(async (req, res) => {
+const SERVER = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://x");
   try {
     if (req.method === "POST" && url.pathname === "/api/login") {
@@ -1909,3 +1933,17 @@ http.createServer(async (req, res) => {
       : send(res, 200, buf, TYPES[path.extname(file).toLowerCase()] || "application/octet-stream"));
   } catch (e) { console.error(e); send(res, 500, { ok: false }); }
 }).listen(PORT, () => console.log(`Ambassador store on :${PORT} (AM token ${AM_TOKEN ? "set" : "missing"}${DRY_RUN ? ", DRY RUN" : ""}, password ${SITE_PASSWORD ? "on" : "OFF"})`));
+
+/* ---------- Clean shutdown ----------
+   Railway sends SIGTERM to the old container on every deploy. Without a handler the process is killed by the signal
+   (or ignores it as PID 1 and gets force-killed), and Railway reports a crash. Every save in this app is written
+   immediately, so there is nothing to flush: stop taking requests and exit with code 0. */
+let SHUTTING = false;
+function shutdown(sig) {
+  if (SHUTTING) return; SHUTTING = true;
+  console.log(JSON.stringify({ event: "shutdown", signal: sig }));
+  try { SERVER.close(); } catch {}
+  process.exit(0);
+}
+process.once("SIGTERM", () => shutdown("SIGTERM"));
+process.once("SIGINT", () => shutdown("SIGINT"));
