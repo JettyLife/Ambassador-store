@@ -1712,7 +1712,9 @@ function contactHTML(who){
     <button type="button" class="alink" data-ctedit="${esc(who)}">Edit</button></div>`;
 }
 function infoPanel(){
-  return `<div class="rhead"><h3 class="psec">My Info</h3></div>
+  const poLine = (S.me.admin || S.me.t) && S.me.po ? `<div class="ctcard"><dl><dt>Customer PO</dt><dd><span class="code">${esc(S.me.po)}</span></dd><dt>AM customer</dt><dd>${esc(S.me.amc || "None")}</dd></dl>
+    <p class="hint" style="margin:0">What an order placed from this link puts in AM.${/TEST/i.test(S.me.po) ? " TEST keeps it out of ambassadors' Past Orders and season totals." : ""}</p></div>` : "";
+  return `<div class="rhead"><h3 class="psec">My Info</h3></div>${poLine}
     <p class="hint">This is what we have on file to send your gear. If anything's changed, update it here.</p>` + contactHTML("me");
 }
 async function saveContact(form){
