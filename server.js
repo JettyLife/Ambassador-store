@@ -504,7 +504,7 @@ async function postSlack(text, blocks, attachments) {
 // Who gets @-mentioned per alert. Railway variable SLACK_MENTIONS overrides, e.g.
 // "requests:U0C9M2Q15GC;uploads:U0C9M2Q15GC;pending:U0C9M2Q15GC,UM3REF944;orders:" (Slack member IDs; Jon = U0C9M2Q15GC, Arlynn = U0BPU0W4BCK, Jerm = U4UAC501F, Tyler = UM3REF944)
 const SLACK_MENTIONS = (() => {
-  const m = { requests: ["U0C9M2Q15GC", "U0BPU0W4BCK"], uploads: ["U0C9M2Q15GC", "U0BPU0W4BCK"], pending: ["U0C9M2Q15GC", "U0BPU0W4BCK", "U4UAC501F"], orders: ["U0C9M2Q15GC", "U0BPU0W4BCK", "U4UAC501F"], exchanges: ["UM3REF944", "U0BPU0W4BCK"] };
+  const m = { requests: ["U0C9M2Q15GC", "U0BPU0W4BCK"], uploads: ["U0C9M2Q15GC", "U0BPU0W4BCK"], pending: ["U0C9M2Q15GC", "U0BPU0W4BCK", "U4UAC501F"], orders: ["U0C9M2Q15GC", "U0BPU0W4BCK", "U4UAC501F"], cutrun: ["UM3REF944"], exchanges: ["UM3REF944", "U0BPU0W4BCK"] };
   for (const part of String(process.env.SLACK_MENTIONS || "").split(";")) {
     const [k, v] = part.split(":"); if (!k || !(k.trim().toLowerCase() in m) || v === undefined) continue;
     m[k.trim().toLowerCase()] = v.split(",").map(x => x.trim()).filter(x => /^[UW][A-Z0-9]{6,}$/.test(x));
@@ -512,7 +512,7 @@ const SLACK_MENTIONS = (() => {
   return m;
 })();
 function notify(kind, text, blocks, test, color) {
-  if (!SLACK_URL || (!SLACK_ON.has(kind) && !(color && (kind === "orders" || kind === "pending")))) return;
+  if (!SLACK_URL || (!SLACK_ON.has(kind) && !(color && ["orders", "pending", "cutrun"].includes(kind)))) return;
   // Test activity (Sandbox, Jetty Admin) doesn't ping anyone, unless Railway variable SLACK_TAG_TESTS = 1 (for checking the tags).
   const who = test && process.env.SLACK_TAG_TESTS !== "1" ? [] : (SLACK_MENTIONS[kind] || []);
   const tag = who.map(id => `<@${id}>`).join(" ");
@@ -536,12 +536,16 @@ const DEFAULT_TEMPLATES = [
     body: "Hi {first_name},\n\nWelcome to Jetty Ambassador, your own page for everything ambassador-related with Jetty.\n\nFrom your page you can:\n- Upload the photos and video you shoot for us\n- Request gear for an upcoming shoot\n- See your past orders and track shipments\n\nYour personal link (just for you, please don't share it):\n{link}\n\nSite password: {password}\n\nAny questions, just reply to this email.\n\nThanks,\nJon" },
   { id: "order-time", name: "It's Time to Order Again", subject: "It's time to order your {season} gear",
     body: "Hi {first_name},\n\nThe {season} ambassador store is open! You have {allowance} to put toward this season's gear.\n\nOrder here with your personal link (it's only for you):\n{link}\n\nSite password: {password}\n\nPlease place your order by {deadline}.\n\nThanks,\nJon" },
+  { id: "cut-notice", name: "Cut products removed (sent automatically)", subject: "A few items on your Jetty order are no longer being made",
+    body: "Hi {first_name},\n\nHeads up: these items from your ambassador order are no longer being made, so we've taken them off your order:\n\n{removed_items}\n\nThat frees up {freed} of your allowance. You now have {allowance_left} left to put toward something else.\n\nPick out replacements here:\n{link}\n\nSite password: {password}\n\nSorry for the switch-up. Any questions, just reply to this email.\n\nThanks,\nJon" },
   { id: "content", name: "Content reminder", subject: "Got any new Jetty shots?",
     body: "Hi {first_name},\n\nJust a reminder that you can upload photos and video from your shoots any time from your ambassador page, and request gear for upcoming shoots there too.\n\n{link}\n\nThanks,\nJon" },
 ];
 function readTemplates() {
   const d = readJson(TPL_FILE(), null) || {};
-  return { templates: Array.isArray(d.templates) && d.templates.length ? d.templates : DEFAULT_TEMPLATES.map(t => ({ ...t })), sends: Array.isArray(d.sends) ? d.sends : [] };
+  const templates = Array.isArray(d.templates) && d.templates.length ? d.templates : DEFAULT_TEMPLATES.map(t => ({ ...t }));
+  if (!templates.some(t => t.id === "cut-notice")) templates.push({ ...DEFAULT_TEMPLATES.find(t => t.id === "cut-notice") });   // added later: make sure it's there
+  return { templates, sends: Array.isArray(d.sends) ? d.sends : [] };
 }
 function writeTemplates(d) { writeJson(TPL_FILE(), { templates: d.templates, sends: d.sends.slice(-200) }); }
 // Attachments: files kept on the Volume (/data/email-attachments/<id>), listed on the template as {id, name, type, size}.
@@ -550,12 +554,12 @@ const ATT_MAX_TOTAL = 18 * 1024 * 1024;   // Gmail's limit is 25 MB per email; a
 const attPath = id => path.join(ATT_DIR(), String(id).replace(/[^a-z0-9]/gi, ""));
 function attFiles(t) { return (t.attachments || []).map(a => { try { return { ...a, data: fs.readFileSync(attPath(a.id)) }; } catch (e) { return null; } }).filter(Boolean); }
 function dropAtts(list) { for (const a of list || []) { try { fs.unlinkSync(attPath(a.id)); } catch (e) {} } }
-const PLACEHOLDERS = ["first_name", "name", "link", "password", "allowance", "season", "next_season", "deadline", "contact_name"];
+const PLACEHOLDERS = ["first_name", "name", "link", "password", "allowance", "season", "next_season", "deadline", "contact_name", "removed_items", "freed", "allowance_left"];
 function fillTemplate(str, amb, extra = {}) {
   const v = { first_name: String(amb.n || "").replace(/[“"].*?[”"]\s*/g, "").split(" ")[0], name: amb.n, link: `${SITE()}/#${amb.code}`,
     password: SITE_PASSWORD || "(no password set)", allowance: amb.a != null ? "$" + Number(amb.a).toLocaleString("en-US", { maximumFractionDigits: 2 }) : "",
     season: SEASON.storeOpen === false ? (SEASON.nextSeason || SEASON.season) : SEASON.season, next_season: SEASON.nextSeason || "", deadline: SEASON.deadline || "the deadline we'll share soon",
-    contact_name: "Jon Coen", ...extra };
+    contact_name: "Jon Coen", removed_items: "- Example Tee, Navy, Size L ($34.00)", freed: "$34.00", allowance_left: "$250.00", ...extra };
   return String(str || "").replace(/\{(\w+)\}/g, (m, k) => (k in v ? String(v[k] ?? "") : m));
 }
 function emailHtml(text, link) {
@@ -577,8 +581,8 @@ function emailHtml(text, link) {
     <div style="background:#43575E;color:#fff;padding:14px 18px;font-weight:bold;letter-spacing:.12em;font-size:13px">JETTY AMBASSADOR</div>
     <div style="padding:18px 4px 4px">${out.join("")}</div></div>`;
 }
-function renderTemplate(t, amb) {
-  const subject = fillTemplate(t.subject, amb), text = fillTemplate(t.body, amb);
+function renderTemplate(t, amb, extra = {}) {
+  const subject = fillTemplate(t.subject, amb, extra), text = fillTemplate(t.body, amb, extra);
   return { subject, text, html: emailHtml(text, `${SITE()}/#${amb.code}`) };
 }
 // When an ambassador changes their email on the site, emails go to the new address (kept in /data/email-overrides.json).
@@ -1262,6 +1266,113 @@ function cleanGearItem(it) {
   return out.style || out.desc ? out : null;
 }
 
+/* ---------- Cut products: hidden from the store, deleted from open ambassador orders in AM, ambassador emailed ----------
+   The list holds style numbers: a full one (07276PAC-M1001CLD) cuts that colour, a base (07276PAC-M1001) cuts every colour. */
+const CUT_FILE = () => path.join(DATA_DIR, "cut-products.json"), CUT_RUNS = () => path.join(DATA_DIR, "cut-runs.json");
+const readCut = () => readJson(CUT_FILE(), { styles: [], updated: "", by: "" });
+const isCut = (style, list = readCut().styles) => { const st = String(style || "").toUpperCase().trim(); return !!st && list.some(c => st === c || st.startsWith(c)); };
+const money2 = n => "$" + Number(n || 0).toFixed(2);
+const STYLE_COLOR = (() => { const m = {}; for (const v of Object.values(CATALOG)) if (v.s && v.c) m[v.s] = v.c; return m; })();   // style -> "Cloud" etc.
+async function cutScan() {   // every open, not-yet-shipped ambassador order line that's on the cut list
+  const list = readCut().styles; if (!list.length) return [];
+  const out = [];
+  for (const amb of liveRoster()) {
+    let rows = [];
+    try { rows = await allOrders(await customerId(amb.amc)); } catch (e) { out.push({ amb: { id: amb.id, n: amb.n }, error: e.message.slice(0, 160) }); continue; }
+    for (const o of rows) {
+      const s = seasonOfPo(o.customer_po);
+      if (!s || s.test || poOwner(o.customer_po) !== poOwner(amb.po) || String(o.credit_status || "").toLowerCase() === "cancelled" || String(o.is_open ?? "1") === "0") continue;
+      const lines = (o.order_items || []).filter(it => isCut(it.style_number, list) && Number(it.qty || 0) - Number(it.qty_cxl || 0) > 0);
+      if (!lines.length) continue;
+      const map = it => ({ itemId: String(it.id), style: it.style_number || "", desc: it.description || "", color: STYLE_COLOR[it.style_number] || it.attr_2 || "", size: it.size || "", qty: Number(it.qty || 0) - Number(it.qty_cxl || 0), price: Number(it.unit_price || 0) });
+      const started = it => Number(it.qty_picked || 0) > 0 || Number(it.qty_shipped || 0) > 0;
+      out.push({ amb: { id: amb.id, n: amb.n }, orderId: String(o.order_id), po: o.customer_po, season: s.label, date: o.date || "", creditStatus: o.credit_status || "",
+        remove: lines.filter(it => !started(it)).map(map), blocked: lines.filter(started).map(map), allLines: (o.order_items || []).length });
+    }
+  }
+  return out;
+}
+async function getOrder(id) { const r = await amGet("orders/", [{ field: "order_id", operator: "=", value: String(id) }]); const o = r.find(x => String(x.order_id) === String(id)); if (!o) throw new Error("Order not found in AM"); return o; }
+async function cutApplyOne(amb, orderId) {   // delete the cut lines on one order, verify, re-approve if now within allowance
+  const o = await getOrder(orderId), items = o.order_items || [], list = readCut().styles;
+  const cut = items.filter(it => isCut(it.style_number, list) && !(Number(it.qty_picked || 0) > 0 || Number(it.qty_shipped || 0) > 0) && Number(it.qty || 0) - Number(it.qty_cxl || 0) > 0);
+  if (!cut.length) return { orderId, removed: [], note: "Nothing left to remove" };
+  const keep = items.filter(it => !cut.includes(it));
+  const removed = cut.map(it => ({ style: it.style_number || "", desc: it.description || "", color: STYLE_COLOR[it.style_number] || it.attr_2 || "", size: it.size || "", qty: Number(it.qty || 0) - Number(it.qty_cxl || 0), price: Number(it.unit_price || 0) }));
+  let how = "";
+  if (!keep.length) {   // every line is cut: cancel the whole order
+    await amPut(`orders/${orderId}`, { order_id: String(orderId), credit_status: "Cancelled" });
+    const back = await getOrder(orderId);
+    if (String(back.credit_status || "").toLowerCase() !== "cancelled") throw new Error("AM didn't cancel the order");
+    how = "cancelled (every item was cut)";
+  } else {
+    const keepIds = keep.map(i => String(i.id)), cutIds = cut.map(i => String(i.id));
+    const body = keep.map(i => ({ id: String(i.id), sku_id: String(i.sku_id), qty: String(i.qty), unit_price: String(i.unit_price), warehouse_id: String(i.warehouse_id || o.warehouse_id) }));
+    let ok = false, last = "";
+    for (const shape of [{ order_items: body }, { items: body }]) {   // the order's lines minus the cut ones; result is read back either way
+      try { await amPut(`orders/${orderId}`, { order_id: String(orderId), ...shape }); } catch (e) { last = e.message; }
+      const now = (await getOrder(orderId)).order_items || [];
+      const gone = cutIds.every(id => !now.some(n => String(n.id) === id && Number(n.qty || 0) - Number(n.qty_cxl || 0) > 0));
+      const intact = keepIds.every(id => { const b = items.find(i => String(i.id) === id), n = now.find(x => String(x.id) === id); return n && Number(n.qty) === Number(b.qty); });
+      if (!intact) throw new Error(`Order ${orderId} changed unexpectedly. Check it in AM.`);
+      if (gone) { ok = true; break; }
+    }
+    if (!ok) throw new Error(`AM didn't remove the lines${last ? ": " + last.slice(0, 120) : ""}. Nothing else on the order changed.`);
+    how = `${removed.reduce((n, r) => n + r.qty, 0)} unit(s) deleted`;
+  }
+  // back under the allowance → Approved
+  let approved = false;
+  if (String(o.credit_status || "") === "Pending" && keep.length) {
+    spentCache.delete(ambKey(amb)); const sp = await seasonSpend(amb, true);
+    if (sp.spent <= Number(amb.a) + 0.005) {
+      try { await amPut(`orders/${orderId}`, { order_id: String(orderId), credit_status: "Approved" }); approved = String((await getOrder(orderId)).credit_status) === "Approved"; } catch (e) {}
+    }
+  }
+  return { orderId, removed, how, approved };
+}
+async function cutApply(orderIds, byName) {
+  const scan = await cutScan(), want = new Set((orderIds || []).map(String)), results = [];
+  const byAmb = new Map();
+  for (const row of scan) if (row.orderId && want.has(row.orderId) && row.remove.length) { if (!byAmb.has(row.amb.id)) byAmb.set(row.amb.id, []); byAmb.get(row.amb.id).push(row); }
+  const tpl = readTemplates().templates.find(t => t.id === "cut-notice");
+  for (const [ambId, rows] of byAmb) {
+    const amb = liveRoster().find(r => r.id === ambId); if (!amb) continue;
+    const done = [];
+    for (const row of rows) {
+      try { done.push(await cutApplyOne(amb, row.orderId)); }
+      catch (e) { results.push({ amb: amb.n, orderId: row.orderId, ok: false, error: e.message.slice(0, 200) }); }
+    }
+    const removed = done.flatMap(d => d.removed);
+    for (const d of done) results.push({ amb: amb.n, ambId, orderId: d.orderId, ok: true, how: d.how, approved: d.approved, removed: d.removed });
+    histCache.delete(ambKey(amb)); spentCache.delete(ambKey(amb)); seasonsCache = null;
+    if (!removed.length) continue;
+    const freed = removed.reduce((n, r) => n + r.qty * r.price, 0);
+    let left = Number(amb.a); try { left = Number(amb.a) - (await seasonSpend(amb, true)).spent; } catch (e) {}
+    // remember it for the ambassador's store banner
+    const notes = readJson(path.join(DATA_DIR, "cut-notices.json"), {});
+    notes[ambId] = { at: new Date().toISOString(), removed, freed, seen: false };
+    writeJson(path.join(DATA_DIR, "cut-notices.json"), notes);
+    // email (automatic)
+    const to = ambEmails(amb);
+    if (tpl && to.length && mailReady()) {
+      const m = renderTemplate(tpl, amb, { removed_items: removed.map(r => `- ${r.desc || r.style}${r.color ? ", " + r.color : ""}, Size ${r.size}${r.qty > 1 ? " × " + r.qty : ""} (${money2(r.qty * r.price)})`).join("\n"),
+        freed: money2(freed), allowance_left: money2(Math.max(0, left)) });
+      try { await sendMail({ to, subject: m.subject, text: m.text, html: m.html }); results.filter(r => r.ambId === ambId).forEach(r => { r.emailed = true; }); }
+      catch (e) { results.filter(r => r.ambId === ambId).forEach(r => { r.emailError = e.message.slice(0, 160); }); }
+    } else results.filter(r => r.ambId === ambId).forEach(r => { r.emailError = !to.length ? "no email on file" : !mailReady() ? "Jon's Gmail isn't connected" : "template missing"; });
+  }
+  const run = { id: "CUT-" + Date.now().toString(36).toUpperCase(), at: new Date().toISOString(), by: byName, results };
+  const runs = readJson(CUT_RUNS(), []); runs.unshift(run); writeJson(CUT_RUNS(), runs.slice(0, 50));
+  const ok = results.filter(r => r.ok), bad = results.filter(r => !r.ok), units = ok.reduce((n, r) => n + r.removed.reduce((m, x) => m + x.qty, 0), 0), freed = ok.reduce((n, r) => n + r.removed.reduce((m, x) => m + x.qty * x.price, 0), 0);
+  if (results.length) notify("cutrun", `Cut products removed from ${ok.length} ambassador order${ok.length === 1 ? "" : "s"} (${money2(freed)} freed up)${bad.length ? `, ${bad.length} need a look` : ""}`, [
+    { type: "header", text: { type: "plain_text", text: "Cut products removed from ambassador orders" } },
+    fieldsBlock([["Orders updated", String(ok.length)], ["Units removed", String(units)], ["Allowance freed", money2(freed)], ["Re-approved", String(ok.filter(r => r.approved).length)], ["Emails sent", String(ok.filter(r => r.emailed).length)], ["Need a look", String(bad.length)]]),
+    ...(bad.length ? [{ type: "section", text: { type: "mrkdwn", text: "*Need a look*\n" + slackEsc(bad.map(r => `${r.amb} · order ${r.orderId}: ${r.error}`).join("\n")) } }] : []),
+    ...(ok.some(r => r.emailError) ? [ctx("Not emailed: " + slackEsc(ok.filter(r => r.emailError).map(r => `${r.amb} (${r.emailError})`).join(", ")))] : []),
+  ], false, bad.length ? "#D93025" : "#2D7A4B");
+  return run;
+}
+
 /* ---------- order ---------- */
 const seen = new Map(); // orderId -> result (stops double submits)
 async function handleOrder(input) {
@@ -1271,8 +1382,9 @@ async function handleOrder(input) {
   const orderId = String(input.orderId || "").slice(0, 40);
   if (orderId && seen.has(orderId)) return seen.get(orderId);
 
+  const cutNow = readCut().styles;
   const lines = (input.lines || []).map(l => ({ upc: String(l.upc), qty: parseInt(l.qty, 10) }))
-    .filter(l => CATALOG[l.upc] && l.qty > 0 && l.qty <= 99);
+    .filter(l => CATALOG[l.upc] && l.qty > 0 && l.qty <= 99 && !isCut(CATALOG[l.upc].s, cutNow));
   if (!lines.length) throw Object.assign(new Error("Cart is empty."), { status: 400 });
 
   const method = String(input.method || "");
@@ -1509,6 +1621,31 @@ http.createServer(async (req, res) => {
       } catch (e) {
         console.error(JSON.stringify({ event: "gear_error", action, error: e.message }));
         return send(res, e.message === "bad_code" || e.code === "ENOENT" ? 403 : 500, { ok: false, error: "Couldn't save that. Try again." });
+      }
+    }
+    if (req.method === "POST" && url.pathname.startsWith("/api/cut/")) {
+      let raw = ""; for await (const c of req) { raw += c; if (raw.length > 200000) return send(res, 413, { ok: false }); }
+      const action = url.pathname.slice("/api/cut/".length);
+      try {
+        const body = JSON.parse(raw), me = unlock(body.code);
+        if (action === "list") {   // everyone: the store hides these; an ambassador also gets their own "removed from your order" note
+          const notes = readJson(path.join(DATA_DIR, "cut-notices.json"), {}), mine = me.id && notes[me.id] && !notes[me.id].seen ? notes[me.id] : null;
+          return send(res, 200, { ok: true, styles: readCut().styles, notice: mine });
+        }
+        if (action === "seen") { const f = path.join(DATA_DIR, "cut-notices.json"), notes = readJson(f, {}); if (me.id && notes[me.id]) { notes[me.id].seen = true; writeJson(f, notes); } return send(res, 200, { ok: true }); }
+        if (!me.admin) return send(res, 403, { ok: false });
+        if (action === "get") return send(res, 200, { ok: true, ...readCut(), runs: readJson(CUT_RUNS(), []).slice(0, 10) });
+        if (action === "save") {
+          const styles = [...new Set(String(body.text || "").toUpperCase().split(/[\s,;]+/).map(x => x.trim()).filter(x => /^[A-Z0-9][A-Z0-9-]{3,39}$/.test(x)))];
+          writeJson(CUT_FILE(), { styles, updated: new Date().toISOString(), by: me.n });
+          return send(res, 200, { ok: true, styles });
+        }
+        if (action === "scan") return send(res, 200, { ok: true, orders: await cutScan() });
+        if (action === "apply") return send(res, 200, { ok: true, run: await cutApply(body.orderIds, me.n) });
+        return send(res, 404, { ok: false });
+      } catch (e) {
+        console.error(JSON.stringify({ event: "cut_error", action, error: e.message }));
+        return send(res, e.message === "bad_code" || e.code === "ENOENT" ? 403 : 502, { ok: false, error: "Couldn't reach our system. Try again." });
       }
     }
     if (req.method === "POST" && url.pathname === "/api/admin/roster") {   // {code, refresh?} staff: re-read AM now

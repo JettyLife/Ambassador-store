@@ -749,6 +749,10 @@ body.storemode>header.top,body.storemode>main,body.storemode>#soon{display:none!
 .xgform textarea,.xgform select{width:100%;border:1px solid var(--line);border-radius:var(--r);background:var(--bg);padding:9px 10px;font:inherit;font-size:15px}
 .xgrow{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}.xgcustom summary{cursor:pointer;margin-bottom:8px}
 .xgact{margin-left:auto;display:flex;gap:10px}.pord.xg .pordh{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cuttext{width:100%;font-family:var(--f-mono);font-size:13px;border:1px solid var(--line);border-radius:var(--r);padding:10px;background:var(--bg);margin-bottom:8px}
+.cutorders{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}.cutord{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);cursor:pointer}
+.cutord.off{opacity:.75;cursor:default}.cutord ul{margin:6px 0 0;padding-left:18px;font-size:13.5px}.cutord small{color:var(--muted)}.cutord input{margin-top:4px}
+.cutbar{background:var(--warn-soft);border-bottom:1px solid var(--line);padding:12px 0;font-size:14px}.cutbar ul{margin:6px 0;padding-left:20px}
 </style></head><body>
 <header class="top">
   <div class="band">
@@ -1417,7 +1421,7 @@ let ADM = { q: "", open: null, data: {} };
 const isStaff = () => !!(S.me && S.me.admin && Array.isArray(S.me.roster));
 let PTAB = "orders";
 const PTABS = [["info","My Info"],["orders","Past Orders"],["requests","Photo Gear Requests"],["upload","Upload Content"]];
-const STAFF_TABS = [["seasons","Orders by Season"],["exchanges","Exchanges"],["emails","Email Templates"]];
+const STAFF_TABS = [["seasons","Orders by Season"],["exchanges","Exchanges"],["cut","Cut Products"],["emails","Email Templates"]];
 let SEAS = { data: null, pick: null, sort: "n", prod: "" };
 const prodName = st => { const p = PRODUCTS.find(x => x.s === st); return p ? `${p.d} – ${p.c}` : ""; };
 function allItemsBySeason(){
@@ -2101,6 +2105,7 @@ function renderProfile(){
     : PTAB === "upload" ? uploadPanel()
     : PTAB === "info" ? infoPanel()
     : PTAB === "exchanges" && staff ? exAdminPanel()
+    : PTAB === "cut" && staff ? cutPanel()
     : PTAB === "seasons" && staff ? seasonsPanel()
     : PTAB === "emails" && staff ? emailsPanel()
     : myPanel();
@@ -2152,6 +2157,7 @@ $("profBody").addEventListener("click", e => {
   const ce = e.target.closest("[data-ctedit]"); if (ce) { const c = CT[ce.dataset.ctedit]; c.edit = true; c.msg = ""; renderProfile(); return; }
   const cc = e.target.closest("[data-ctcancel]"); if (cc) { const w = cc.dataset.ctcancel; CT[w] = {}; loadContact(w).catch(()=>{}).finally(renderProfile); renderProfile(); return; }
   if (PTAB === "exchanges" && !ADM.open && e.target.closest("#exaLink,#exaReset,[data-exapprove],[data-exreject],[data-exdelete]")) { exAdminClick(e); return; }
+  if (PTAB === "cut" && !ADM.open && e.target.closest("#cutSave,#cutScan,#cutApply,#cutCancel,#cutGo,[data-cutpick]")) { cutClick(e); return; }
   if (e.target.id === "rosterRefresh") { if (!ROSTER_BUSY) refreshRosterNow(); return; }
   if (e.target.id === "histRefresh") { PROF = null; renderProfile(); loadProfile(true); return; }
   const ar = e.target.closest("[data-ambrefresh]"); if (ar) { delete ADM.data[ar.dataset.ambrefresh]; renderProfile(); loadAmb(ar.dataset.ambrefresh, true); return; }
@@ -2578,6 +2584,83 @@ async function exAdminClick(e){
   return false;
 }
 
+
+/* ===== Cut products: hidden from the store; staff remove them from open orders (Cut Products tab) ===== */
+let CUT = { styles: [], notice: null };
+const cutHit = s => CUT.styles.some(c => s === c || s.startsWith(c));
+async function loadCut(){
+  try { const r = await fetch("/api/cut/list", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: S.code }) });
+    const j = await r.json(); if (!j.ok) return; CUT.styles = j.styles || []; CUT.notice = j.notice || null; } catch (e) { return; }
+  if (CUT.styles.length) {
+    for (let i = PRODUCTS.length - 1; i >= 0; i--) if (cutHit(PRODUCTS[i].s)) PRODUCTS.splice(i, 1);
+    let dropped = 0; for (const u of Object.keys(S.cart)) if (!BY_UPC[u] || cutHit(BY_UPC[u].p.s)) { delete S.cart[u]; dropped++; }
+    if (dropped) { store.set(K("cart"), S.cart); setTimeout(() => toast(`${dropped} item${dropped === 1 ? " is" : "s are"} no longer being made and came out of your cart`), 600); }
+  }
+  if (CUT.notice && !S.viewing) showCutNotice(CUT.notice);
+}
+function showCutNotice(n){
+  const b = document.createElement("div"); b.className = "cutbar"; b.id = "cutBar";
+  b.innerHTML = `<div class="wrap"><b>Some items on your order are no longer being made, so we took them off:</b>
+    <ul>${n.removed.map(r => `<li>${esc(r.desc || r.style)}${r.color ? ", " + esc(r.color) : ""}, Size ${esc(r.size)}${r.qty > 1 ? " × " + r.qty : ""}</li>`).join("")}</ul>
+    <span>That frees up <b>${money(n.freed)}</b> of your allowance to pick something else.</span> <button type="button" class="link" id="cutSeen">Got it</button></div>`;
+  document.querySelector("header.top").after(b);
+  $("cutSeen").addEventListener("click", () => { b.remove(); fetch("/api/cut/seen", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: S.code }) }).catch(() => {}); });
+}
+async function cutApi(action, extra){
+  const r = await fetch("/api/cut/" + action, { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({ code: S.code, ...(extra || {}) }) });
+  const j = await r.json().catch(() => ({})); if (!r.ok || !j.ok) throw new Error(j.error || "Something went wrong. Try again."); return j;
+}
+let CA = { data: null, text: null, scan: null, pick: new Set(), busy: "", confirm: false, run: null };
+async function loadCutAdmin(){ try { CA.data = await cutApi("get"); if (CA.text === null) CA.text = CA.data.styles.join("\n"); } catch (e) { CA.data = { error: e.message }; } renderProfile(); }
+function cutPanel(){
+  if (CA.data === null) { CA.data = "loading"; loadCutAdmin(); }
+  const head = `<div class="ambh"><div class="pwho"><span class="av big dark">✂</span><div><small>All ambassadors</small><h2>Cut Products</h2>
+      <p class="hint">Styles on this list are hidden from the store. Check orders to see which open ambassador orders have them, then remove them: the lines are deleted from the AM order and each ambassador is emailed automatically.</p></div></div></div>`;
+  if (CA.data === "loading") return head + `<p class="hint pload">Loading…</p>`;
+  if (CA.data.error) return head + `<p class="hint pload">${esc(CA.data.error)}</p>`;
+  const sc = CA.scan, rows = Array.isArray(sc) ? sc.filter(r => r.orderId) : [];
+  const picked = rows.filter(r => CA.pick.has(r.orderId)), units = picked.reduce((n, r) => n + r.remove.reduce((m, x) => m + x.qty, 0), 0), val = picked.reduce((n, r) => n + r.remove.reduce((m, x) => m + x.qty * x.price, 0), 0);
+  const ln = l => `<li>${l.qty} × ${esc(l.desc || prodName(l.style) || l.style)} <small>${esc(l.color)} · ${esc(l.size)} · <span class="code">${esc(l.style)}</span></small></li>`;
+  return head + `<h3 class="psec">Cut list <small>${CA.data.styles.length} style${CA.data.styles.length === 1 ? "" : "s"}${CA.data.updated ? " · saved " + new Date(CA.data.updated).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : ""}</small></h3>
+    <p class="hint">One style number per line (or paste from a spreadsheet). A full style number cuts that color; the part before the color code (like <span class="code">07276PAC-M1001</span>) cuts every color.</p>
+    <textarea id="cutText" rows="6" class="cuttext" placeholder="07276PAC-M1001CLD&#10;0727BRAN-M4017">${esc(CA.text || "")}</textarea>
+    <div class="rbtns"><button type="button" class="primary small" id="cutSave"${CA.busy ? " disabled" : ""}>${CA.busy === "save" ? "Saving…" : "Save list"}</button>
+      <button type="button" class="alink" id="cutScan"${CA.busy || !CA.data.styles.length ? " disabled" : ""}>${CA.busy === "scan" ? "Checking every ambassador's orders…" : "Check orders"}</button></div>
+    ${sc === "loading" ? `<p class="hint pload">Checking every ambassador's orders in AM… this can take a minute.</p>` : ""}
+    ${Array.isArray(sc) ? (rows.length ? `<h3 class="psec">Orders with cut items <small>${rows.length}</small></h3>
+      <div class="cutorders">${rows.map(r => `<label class="cutord${r.remove.length ? "" : " off"}"><input type="checkbox" data-cutpick="${esc(r.orderId)}"${CA.pick.has(r.orderId) ? " checked" : ""}${r.remove.length ? "" : " disabled"}>
+        <div><b>${esc(r.amb.n)}</b> <small>${esc(r.season)} · Order ${esc(r.orderId)} · ${esc(r.creditStatus)}${r.remove.length === r.allLines ? " · every item is cut: the order will be cancelled" : ""}</small>
+        ${r.remove.length ? `<ul>${r.remove.map(ln).join("")}</ul>` : ""}${r.blocked.length ? `<p class="note">Already picked or shipped, so left alone (handle in AM):</p><ul>${r.blocked.map(ln).join("")}</ul>` : ""}</div></label>`).join("")}</div>
+      ${sc.some(r => r.error) ? `<p class="note">Couldn't check: ${sc.filter(r => r.error).map(r => esc(r.amb.n)).join(", ")}</p>` : ""}
+      ${CA.confirm ? `<div class="note">Delete <b>${units}</b> unit${units === 1 ? "" : "s"} (${money(val)}) from <b>${picked.length}</b> order${picked.length === 1 ? "" : "s"} in AM and email those ambassadors now? This can't be undone from here.
+          <div class="rbtns" style="margin-top:8px"><button type="button" class="primary small" id="cutGo"${CA.busy ? " disabled" : ""}>${CA.busy === "apply" ? "Updating AM…" : "Yes, remove and email"}</button><button type="button" class="ghost" id="cutCancel">Cancel</button></div></div>`
+        : `<button type="button" class="primary" id="cutApply"${picked.length ? "" : " disabled"}>Remove from ${picked.length} order${picked.length === 1 ? "" : "s"} and email ambassadors</button>`}`
+      : `<p class="hint pload">No open ambassador orders have cut items.</p>`) : ""}
+    ${CA.run ? cutRunHTML(CA.run) : ""}
+    ${(CA.data.runs || []).length && !CA.run ? `<h3 class="psec">Last run</h3>${cutRunHTML(CA.data.runs[0])}` : ""}`;
+}
+function cutRunHTML(run){
+  const ok = run.results.filter(r => r.ok), bad = run.results.filter(r => !r.ok);
+  return `<div class="okbox"><b>${new Date(run.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · ${ok.length} order${ok.length === 1 ? "" : "s"} updated${bad.length ? `, ${bad.length} need a look` : ""}</b>
+    ${run.results.map(r => r.ok ? `${esc(r.amb)} · order ${esc(r.orderId)}: ${esc(r.how)}${r.approved ? " · re-approved" : ""}${r.emailed ? " · emailed" : r.emailError ? ` · not emailed (${esc(r.emailError)})` : ""}` : `<span style="color:var(--warn)">${esc(r.amb)} · order ${esc(r.orderId)}: ${esc(r.error)}</span>`).join("<br>")}</div>`;
+}
+async function cutClick(e){
+  const t = e.target;
+  const pk = t.closest("[data-cutpick]"); if (pk) { pk.checked ? CA.pick.add(pk.dataset.cutpick) : CA.pick.delete(pk.dataset.cutpick); CA.confirm = false; renderProfile(); return true; }
+  if (t.id === "cutSave") { CA.text = $("cutText").value; CA.busy = "save"; renderProfile();
+    try { const j = await cutApi("save", { text: CA.text }); CA.data.styles = j.styles; CA.data.updated = new Date().toISOString(); CA.text = j.styles.join("\n"); CA.scan = null; toast(`Cut list saved: ${j.styles.length} style${j.styles.length === 1 ? "" : "s"}`); } catch (x) { toast(x.message); }
+    CA.busy = ""; renderProfile(); return true; }
+  if (t.id === "cutScan") { CA.text = $("cutText").value; CA.busy = "scan"; CA.scan = "loading"; CA.run = null; renderProfile();
+    try { CA.scan = (await cutApi("scan")).orders; CA.pick = new Set(CA.scan.filter(r => r.orderId && r.remove.length).map(r => r.orderId)); } catch (x) { CA.scan = null; toast(x.message); }
+    CA.busy = ""; renderProfile(); return true; }
+  if (t.id === "cutApply") { CA.confirm = true; renderProfile(); return true; }
+  if (t.id === "cutCancel") { CA.confirm = false; renderProfile(); return true; }
+  if (t.id === "cutGo") { CA.busy = "apply"; renderProfile();
+    try { CA.run = (await cutApi("apply", { orderIds: [...CA.pick] })).run; CA.scan = null; CA.pick.clear(); toast("Done. See the results below"); } catch (x) { toast(x.message); }
+    CA.busy = ""; CA.confirm = false; ADM.data = {}; SEAS.data = null; renderProfile(); return true; }
+  return false;
+}
+
 /* ===== Between seasons: "coming soon" page instead of the store (season.json storeOpen: false) ===== */
 // Hide department tabs this season has no products for
 document.querySelectorAll("#dept button[data-d]").forEach(b => { if (!PRODUCTS.some(p => p.dept === b.dataset.d)) b.hidden = true; });
@@ -2616,6 +2699,7 @@ async function loadAmImages(){
   if (S.me.store) { startExchangeApp(); return; }
   S.cart = store.get(K("cart")) || {};
   if (!CONFIG.storeOpen) showSoon();
+  await loadCut();
   renderHeader(); renderChips(); renderGrid();
   loadSpent(); loadAmImages();
   if (S.deep) {
