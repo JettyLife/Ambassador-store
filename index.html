@@ -2159,7 +2159,7 @@ $("profBody").addEventListener("click", e => {
   const ce = e.target.closest("[data-ctedit]"); if (ce) { const c = CT[ce.dataset.ctedit]; c.edit = true; c.msg = ""; renderProfile(); return; }
   const cc = e.target.closest("[data-ctcancel]"); if (cc) { const w = cc.dataset.ctcancel; CT[w] = {}; loadContact(w).catch(()=>{}).finally(renderProfile); renderProfile(); return; }
   if (PTAB === "exchanges" && !ADM.open && e.target.closest("#exaLink,#exaReset,[data-exapprove],[data-exreject],[data-exdelete]")) { exAdminClick(e); return; }
-  if (PTAB === "cut" && !ADM.open && e.target.closest("#cutSave,#cutScan,#cutApply,#cutCancel,#cutGo,[data-cutpick]")) { cutClick(e); return; }
+  if (PTAB === "cut" && !ADM.open && e.target.closest("#cutSave,#cutScan,#cutApply,#cutCancel,#cutGo,#cutDoneAll,[data-cutpick],[data-cutdone]")) { cutClick(e); return; }
   if (e.target.id === "rosterRefresh") { if (!ROSTER_BUSY) refreshRosterNow(); return; }
   if (e.target.id === "histRefresh") { PROF = null; renderProfile(); loadProfile(true); return; }
   const ar = e.target.closest("[data-ambrefresh]"); if (ar) { delete ADM.data[ar.dataset.ambrefresh]; renderProfile(); loadAmb(ar.dataset.ambrefresh, true); return; }
@@ -2612,7 +2612,7 @@ async function cutApi(action, extra){
   const r = await fetch("/api/cut/" + action, { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({ code: S.code, ...(extra || {}) }) });
   const j = await r.json().catch(() => ({})); if (!r.ok || !j.ok) throw new Error(j.error || "Something went wrong. Try again."); return j;
 }
-let CA = { data: null, text: null, scan: null, pick: new Set(), busy: "", confirm: false, run: null };
+let CA = { data: null, text: null, scan: null, pick: new Set(), busy: "", confirm: false, run: null, still: {} };
 async function loadCutAdmin(){ try { CA.data = await cutApi("get"); if (CA.text === null) CA.text = CA.data.styles.join("\n"); } catch (e) { CA.data = { error: e.message }; } renderProfile(); }
 function cutPanel(){
   if (CA.data === null) { CA.data = "loading"; loadCutAdmin(); }
@@ -2623,7 +2623,15 @@ function cutPanel(){
   const sc = CA.scan, rows = Array.isArray(sc) ? sc.filter(r => r.orderId) : [];
   const picked = rows.filter(r => CA.pick.has(r.orderId)), units = picked.reduce((n, r) => n + r.remove.reduce((m, x) => m + x.qty, 0), 0), val = picked.reduce((n, r) => n + r.remove.reduce((m, x) => m + x.qty * x.price, 0), 0);
   const ln = l => `<li>${l.qty} × ${esc(l.desc || prodName(l.style) || l.style)} <small>${esc(l.color)} · ${esc(l.size)} · <span class="code">${esc(l.style)}</span></small></li>`;
-  return head + `<h3 class="psec">Cut list <small>${CA.data.styles.length} style${CA.data.styles.length === 1 ? "" : "s"}${CA.data.updated ? " · saved " + new Date(CA.data.updated).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : ""}</small></h3>
+  const tasks = CA.data.tasks || [];
+  const taskHTML = tasks.length ? `<h3 class="psec">Delete in AM, then mark done <small>${tasks.length} order${tasks.length === 1 ? "" : "s"}</small></h3>
+    <p class="hint">AM doesn't let the site delete lines from an order. Delete these lines on each order in AM, then click Mark done. The site checks AM, re-approves the order if it's back within the allowance, and emails the ambassador.</p>
+    <div class="cutorders">${tasks.map(t => `<div class="cutord"><div style="flex:1"><b>${esc(t.amb)}</b> <small>${esc(t.season)} · Order <span class="code" style="user-select:all">${esc(t.orderId)}</span> · PO ${esc(t.po)}</small>
+      <ul>${t.lines.map(l => `<li>${l.qty} × ${esc(l.desc || prodName(l.style) || l.style)} <small>${esc(l.color)} · ${esc(l.size)} · <span class="code">${esc(l.style)}</span></small></li>`).join("")}</ul>
+      ${CA.still && CA.still[t.id] ? `<p class="note">Still on the order in AM: ${CA.still[t.id].map(l => `${esc(l.style)} ${esc(l.size)}`).join(", ")}</p>` : ""}</div>
+      <button type="button" class="primary small" data-cutdone="${esc(t.id)}"${CA.busy ? " disabled" : ""}>${CA.busy === t.id ? "Checking AM…" : "Mark done"}</button></div>`).join("")}</div>
+    ${tasks.length > 1 ? `<button type="button" class="alink" id="cutDoneAll"${CA.busy ? " disabled" : ""}>${CA.busy === "all" ? "Checking AM…" : "Mark all done"}</button>` : ""}` : "";
+  return head + taskHTML + `<h3 class="psec">Cut list <small>${CA.data.styles.length} style${CA.data.styles.length === 1 ? "" : "s"}${CA.data.updated ? " · saved " + new Date(CA.data.updated).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : ""}</small></h3>
     <p class="hint">One style number per line (or paste from a spreadsheet). A full style number cuts that color; the part before the color code (like <span class="code">07276PAC-M1001</span>) cuts every color.</p>
     <textarea id="cutText" rows="6" class="cuttext" placeholder="07276PAC-M1001CLD&#10;0727BRAN-M4017">${esc(CA.text || "")}</textarea>
     <div class="rbtns"><button type="button" class="primary small" id="cutSave"${CA.busy ? " disabled" : ""}>${CA.busy === "save" ? "Saving…" : "Save list"}</button>
@@ -2631,20 +2639,25 @@ function cutPanel(){
     ${sc === "loading" ? `<p class="hint pload">Checking every ambassador's orders in AM… this can take a minute.</p>` : ""}
     ${Array.isArray(sc) ? (rows.length ? `<h3 class="psec">Orders with cut items <small>${rows.length}</small></h3>
       <div class="cutorders">${rows.map(r => `<label class="cutord${r.remove.length ? "" : " off"}"><input type="checkbox" data-cutpick="${esc(r.orderId)}"${CA.pick.has(r.orderId) ? " checked" : ""}${r.remove.length ? "" : " disabled"}>
-        <div><b>${esc(r.amb.n)}</b> <small>${esc(r.season)} · Order ${esc(r.orderId)} · ${esc(r.creditStatus)}${r.remove.length === r.allLines ? " · every item is cut: the order will be cancelled" : ""}</small>
+        <div><b>${esc(r.amb.n)}</b> <small>${esc(r.season)} · Order ${esc(r.orderId)} · ${esc(r.creditStatus)}${r.onList ? " · already on your Delete in AM list" : ""}${r.remove.length === r.allLines ? " · every item is cut: the order will be cancelled" : ""}</small>
         ${r.remove.length ? `<ul>${r.remove.map(ln).join("")}</ul>` : ""}${r.blocked.length ? `<p class="note">Already picked or shipped, so left alone (handle in AM):</p><ul>${r.blocked.map(ln).join("")}</ul>` : ""}</div></label>`).join("")}</div>
       ${sc.some(r => r.error) ? `<p class="note">Couldn't check: ${sc.filter(r => r.error).map(r => esc(r.amb.n)).join(", ")}</p>` : ""}
-      ${CA.confirm ? `<div class="note">Delete <b>${units}</b> unit${units === 1 ? "" : "s"} (${money(val)}) from <b>${picked.length}</b> order${picked.length === 1 ? "" : "s"} in AM and email those ambassadors now? This can't be undone from here.
-          <div class="rbtns" style="margin-top:8px"><button type="button" class="primary small" id="cutGo"${CA.busy ? " disabled" : ""}>${CA.busy === "apply" ? "Updating AM…" : "Yes, remove and email"}</button><button type="button" class="ghost" id="cutCancel">Cancel</button></div></div>`
-        : `<button type="button" class="primary" id="cutApply"${picked.length ? "" : " disabled"}>Remove from ${picked.length} order${picked.length === 1 ? "" : "s"} and email ambassadors</button>`}`
+      ${CA.confirm ? `<div class="note">Remove <b>${units}</b> unit${units === 1 ? "" : "s"} (${money(val)}) from <b>${picked.length}</b> order${picked.length === 1 ? "" : "s"}? Fully cut orders are cancelled in AM now; the rest go to your "Delete in AM" list.
+          <div class="rbtns" style="margin-top:8px"><button type="button" class="primary small" id="cutGo"${CA.busy ? " disabled" : ""}>${CA.busy === "apply" ? "Updating AM…" : "Yes, go ahead"}</button><button type="button" class="ghost" id="cutCancel">Cancel</button></div></div>`
+        : `<button type="button" class="primary" id="cutApply"${picked.length ? "" : " disabled"}>Remove from ${picked.length} order${picked.length === 1 ? "" : "s"}</button>
+          <p class="hint">Orders where every item is cut are cancelled and those ambassadors emailed right away. For the rest, AM doesn't let the site delete lines, so they go to "Delete in AM, then mark done" above.</p>`}`
       : `<p class="hint pload">No open ambassador orders have cut items.</p>`) : ""}
     ${CA.run ? cutRunHTML(CA.run) : ""}
     ${(CA.data.runs || []).length && !CA.run ? `<h3 class="psec">Last run</h3>${cutRunHTML(CA.data.runs[0])}` : ""}`;
 }
 function cutRunHTML(run){
-  const ok = run.results.filter(r => r.ok), bad = run.results.filter(r => !r.ok);
-  return `<div class="okbox"><b>${new Date(run.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · ${ok.length} order${ok.length === 1 ? "" : "s"} updated${bad.length ? `, ${bad.length} need a look` : ""}</b>
-    ${run.results.map(r => r.ok ? `${esc(r.amb)} · order ${esc(r.orderId)}: ${esc(r.how)}${r.approved ? " · re-approved" : ""}${r.emailed ? " · emailed" : r.emailError ? ` · not emailed (${esc(r.emailError)})` : ""}` : `<span style="color:var(--warn)">${esc(r.amb)} · order ${esc(r.orderId)}: ${esc(r.error)}</span>`).join("<br>")}</div>`;
+  const st = r => r.status || (r.ok ? "done" : "error");
+  const ok = run.results.filter(r => st(r) === "done"), man = run.results.filter(r => st(r) === "manual"), still = run.results.filter(r => st(r) === "still"), bad = run.results.filter(r => st(r) === "error");
+  return `<div class="okbox"><b>${new Date(run.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · ${ok.length} order${ok.length === 1 ? "" : "s"} done${man.length ? `, ${man.length} to delete in AM` : ""}${still.length ? `, ${still.length} not deleted yet` : ""}${bad.length ? `, ${bad.length} need a look` : ""}</b>
+    ${run.results.map(r => st(r) === "done" ? `${esc(r.amb)} · order ${esc(r.orderId)}: ${esc(r.how)}${r.approved ? " · re-approved" : ""}${r.emailed ? " · emailed" : r.emailError ? ` · not emailed (${esc(r.emailError)})` : ""}`
+      : st(r) === "manual" ? `${esc(r.amb)} · order ${esc(r.orderId)}: added to "Delete in AM" above`
+      : st(r) === "still" ? `<span style="color:var(--warn)">${esc(r.amb)} · order ${esc(r.orderId)}: still on the order in AM (${r.still.map(l => esc(l.style + " " + l.size)).join(", ")})</span>`
+      : `<span style="color:var(--warn)">${esc(r.amb)} · order ${esc(r.orderId)}: ${esc(r.error)}</span>`).join("<br>")}</div>`;
 }
 async function cutClick(e){
   const t = e.target;
@@ -2653,12 +2666,20 @@ async function cutClick(e){
     try { const j = await cutApi("save", { text: CA.text }); CA.data.styles = j.styles; CA.data.updated = new Date().toISOString(); CA.text = j.styles.join("\n"); CA.scan = null; toast(`Cut list saved: ${j.styles.length} style${j.styles.length === 1 ? "" : "s"}`); } catch (x) { toast(x.message); }
     CA.busy = ""; renderProfile(); return true; }
   if (t.id === "cutScan") { CA.text = $("cutText").value; CA.busy = "scan"; CA.scan = "loading"; CA.run = null; renderProfile();
-    try { CA.scan = (await cutApi("scan")).orders; CA.pick = new Set(CA.scan.filter(r => r.orderId && r.remove.length).map(r => r.orderId)); } catch (x) { CA.scan = null; toast(x.message); }
+    try { CA.scan = (await cutApi("scan")).orders; CA.pick = new Set(CA.scan.filter(r => r.orderId && r.remove.length && !r.onList).map(r => r.orderId)); } catch (x) { CA.scan = null; toast(x.message); }
     CA.busy = ""; renderProfile(); return true; }
   if (t.id === "cutApply") { CA.confirm = true; renderProfile(); return true; }
+  const dn = t.closest("[data-cutdone]");
+  if (dn || t.id === "cutDoneAll") { const ids = dn ? [dn.dataset.cutdone] : null; CA.busy = dn ? dn.dataset.cutdone : "all"; renderProfile();
+    try { const j = await cutApi("finish", { ids }); CA.run = j.run; CA.data.tasks = j.tasks; CA.still = {};
+      j.run.results.filter(r => r.status === "still").forEach(r => { CA.still[r.taskId] = r.still; });
+      const d = j.run.results.filter(r => r.status === "done").length, s = j.run.results.filter(r => r.status === "still").length;
+      toast(d && !s ? "Done. Ambassador emailed" : s && !d ? "Those lines are still on the order in AM" : `${d} done, ${s} still in AM`); } catch (x) { toast(x.message); }
+    CA.busy = ""; ADM.data = {}; renderProfile(); return true; }
   if (t.id === "cutCancel") { CA.confirm = false; renderProfile(); return true; }
   if (t.id === "cutGo") { CA.busy = "apply"; renderProfile();
-    try { CA.run = (await cutApi("apply", { orderIds: [...CA.pick] })).run; CA.scan = null; CA.pick.clear(); toast("Done. See the results below"); } catch (x) { toast(x.message); }
+    try { CA.run = (await cutApi("apply", { orderIds: [...CA.pick] })).run; CA.scan = null; CA.pick.clear(); toast("Done. See the results below");
+      const g = await cutApi("get"); CA.data.tasks = g.tasks; } catch (x) { toast(x.message); }
     CA.busy = ""; CA.confirm = false; ADM.data = {}; SEAS.data = null; renderProfile(); return true; }
   return false;
 }

@@ -1273,20 +1273,21 @@ const readCut = () => readJson(CUT_FILE(), { styles: [], updated: "", by: "" });
 const isCut = (style, list = readCut().styles) => { const st = String(style || "").toUpperCase().trim(); return !!st && list.some(c => st === c || st.startsWith(c)); };
 const money2 = n => "$" + Number(n || 0).toFixed(2);
 const STYLE_COLOR = (() => { const m = {}; for (const v of Object.values(CATALOG)) if (v.s && v.c) m[v.s] = v.c; return m; })();   // style -> "Cloud" etc.
-async function cutScan() {   // every open, not-yet-shipped ambassador order line that's on the cut list
+async function cutScan(self) {   // every open, not-yet-shipped ambassador order line that's on the cut list (+ the admin's own TEST orders, for testing)
   const list = readCut().styles; if (!list.length) return [];
-  const out = [];
-  for (const amb of liveRoster()) {
+  const openTasks = new Set(readJson(CUT_TASKS(), []).filter(t => t.status === "open").map(t => t.orderId));
+  const out = [], people = liveRoster().concat(self && self.amc ? [{ ...self, testOk: true }] : []);
+  for (const amb of people) {
     let rows = [];
     try { rows = await allOrders(await customerId(amb.amc)); } catch (e) { out.push({ amb: { id: amb.id, n: amb.n }, error: e.message.slice(0, 160) }); continue; }
     for (const o of rows) {
       const s = seasonOfPo(o.customer_po);
-      if (!s || s.test || poOwner(o.customer_po) !== poOwner(amb.po) || String(o.credit_status || "").toLowerCase() === "cancelled" || String(o.is_open ?? "1") === "0") continue;
+      if (!s || (s.test && !amb.testOk) || poOwner(o.customer_po) !== poOwner(amb.po) || String(o.credit_status || "").toLowerCase() === "cancelled" || String(o.is_open ?? "1") === "0") continue;
       const lines = (o.order_items || []).filter(it => isCut(it.style_number, list) && Number(it.qty || 0) - Number(it.qty_cxl || 0) > 0);
       if (!lines.length) continue;
       const map = it => ({ itemId: String(it.id), style: it.style_number || "", desc: it.description || "", color: STYLE_COLOR[it.style_number] || it.attr_2 || "", size: it.size || "", qty: Number(it.qty || 0) - Number(it.qty_cxl || 0), price: Number(it.unit_price || 0) });
       const started = it => Number(it.qty_picked || 0) > 0 || Number(it.qty_shipped || 0) > 0;
-      out.push({ amb: { id: amb.id, n: amb.n }, orderId: String(o.order_id), po: o.customer_po, season: s.label, date: o.date || "", creditStatus: o.credit_status || "",
+      out.push({ amb: { id: amb.id, n: amb.n }, orderId: String(o.order_id), po: o.customer_po, onList: openTasks.has(String(o.order_id)), season: s.label, date: o.date || "", creditStatus: o.credit_status || "",
         remove: lines.filter(it => !started(it)).map(map), blocked: lines.filter(started).map(map), allLines: (o.order_items || []).length });
     }
   }
@@ -1300,80 +1301,109 @@ async function poSpend(amb, po) {   // spend + allowance for the season of a giv
   const allowance = po === amb.po ? Number(amb.a) : Number((amb.pa || {})[s && s.code] ?? amb.a);
   return { spent, allowance };
 }
-async function cutApplyOne(amb, orderId) {   // delete the cut lines on one order, verify, re-approve if now within allowance
+const CUT_TASKS = () => path.join(DATA_DIR, "cut-tasks.json");
+const cutLine = it => ({ itemId: String(it.id), style: it.style_number || "", desc: it.description || "", color: STYLE_COLOR[it.style_number] || it.attr_2 || "", size: it.size || "", qty: Number(it.qty || 0) - Number(it.qty_cxl || 0), price: Number(it.unit_price || 0) });
+const lineLeft = (now, id) => { const n = now.find(x => String(x.id) === String(id)); return n ? Number(n.qty || 0) - Number(n.qty_cxl || 0) : 0; };
+async function cutApplyOne(amb, orderId) {   // remove the cut lines from one order if AM allows it; otherwise hand them to staff to delete in AM
   const o = await getOrder(orderId), items = o.order_items || [], list = readCut().styles;
   const cut = items.filter(it => isCut(it.style_number, list) && !(Number(it.qty_picked || 0) > 0 || Number(it.qty_shipped || 0) > 0) && Number(it.qty || 0) - Number(it.qty_cxl || 0) > 0);
-  if (!cut.length) return { orderId, removed: [], note: "Nothing left to remove" };
-  const keep = items.filter(it => !cut.includes(it));
-  const removed = cut.map(it => ({ style: it.style_number || "", desc: it.description || "", color: STYLE_COLOR[it.style_number] || it.attr_2 || "", size: it.size || "", qty: Number(it.qty || 0) - Number(it.qty_cxl || 0), price: Number(it.unit_price || 0) }));
-  let how = "", replacedBy = "";
-  if (!keep.length) {   // every line is cut: cancel the whole order
+  const base = { orderId: String(orderId), po: o.customer_po, wasPending: String(o.credit_status || "") === "Pending" };
+  if (!cut.length) return { ...base, status: "none", removed: [] };
+  const keep = items.filter(it => !cut.includes(it)), removed = cut.map(cutLine);
+  if (!keep.length) {   // every line is cut: cancel the whole order (a status change, which AM allows)
     await amPut(`orders/${orderId}`, { order_id: String(orderId), credit_status: "Cancelled" });
-    const back = await getOrder(orderId);
-    if (String(back.credit_status || "").toLowerCase() !== "cancelled") throw new Error("AM didn't cancel the order");
-    how = "cancelled (every item was cut)";
-  } else {
-    const keepIds = keep.map(i => String(i.id)), cutIds = cut.map(i => String(i.id));
-    const check = async (id = orderId) => { const now = (await getOrder(id)).order_items || [];
-      return { gone: cutIds.every(c => !now.some(n => String(n.id) === c && Number(n.qty || 0) - Number(n.qty_cxl || 0) > 0)),
-               intact: keepIds.every(k => { const b = items.find(x => String(x.id) === k), n = now.find(x => String(x.id) === k); return n && Number(n.qty) === Number(b.qty); }) }; };
-    // 1) line-level edit, if this AM account allows it (AM refuses line changes through PUT orders/)
-    let ok = false;
-    for (const id of cutIds) { try { await amPut(`order_items/${id}`, { id, qty_cxl: String(items.find(x => String(x.id) === id).qty) }); } catch (e) { break; } }
-    try { const c = await check(); if (!c.intact) throw new Error(`Order ${orderId} changed unexpectedly. Check it in AM.`); ok = c.gone; } catch (e) { if (/unexpectedly/.test(e.message)) throw e; }
-    if (ok) how = `${removed.reduce((n, r) => n + r.qty, 0)} unit(s) removed`;
-    else throw new Error(`AM won't let the site remove lines from an order, so nothing was changed and no email was sent. Delete these in AM: ${removed.map(r => `${r.style} ${r.size}${r.qty > 1 ? " ×" + r.qty : ""}`).join(", ")}.`);
+    if (String((await getOrder(orderId)).credit_status || "").toLowerCase() !== "cancelled") throw new Error("AM didn't cancel the order");
+    return { ...base, status: "done", removed, how: "cancelled (every item was cut)", wasPending: false };
   }
-  // back under the allowance → Approved
-  let approved = false;
-  if (String(o.credit_status || "") === "Pending" && keep.length) {
-    const sp = await poSpend(amb, o.customer_po), target = replacedBy || orderId;
-    if (sp.spent <= sp.allowance + 0.005) {
-      try { await amPut(`orders/${target}`, { order_id: String(target), credit_status: "Approved" }); approved = String((await getOrder(target)).credit_status) === "Approved"; } catch (e) {}
-    }
-  }
-  return { orderId, removed, how, approved, replacedBy, po: o.customer_po };
+  // try a line-level edit in case this AM account allows it; read back either way
+  for (const it of cut) { try { await amPut(`order_items/${it.id}`, { id: String(it.id), qty_cxl: String(it.qty) }); } catch (e) { break; } }
+  const now = (await getOrder(orderId)).order_items || [];
+  if (!keep.every(k => lineLeft(now, k.id) === Number(k.qty || 0) - Number(k.qty_cxl || 0))) throw new Error(`Order ${orderId} changed unexpectedly. Check it in AM.`);
+  if (cut.every(c => lineLeft(now, c.id) <= 0)) return { ...base, status: "done", removed, how: `${removed.reduce((n, r) => n + r.qty, 0)} unit(s) removed` };
+  return { ...base, status: "manual", removed };
 }
-async function cutApply(orderIds, byName) {
-  const scan = await cutScan(), want = new Set((orderIds || []).map(String)), results = [];
+async function approveIfUnder(amb, orderId, po) {   // a Pending order that's now within the season allowance → Approved
+  try {
+    const o = await getOrder(orderId); if (String(o.credit_status || "") !== "Pending") return false;
+    const sp = await poSpend(amb, po); if (sp.spent > sp.allowance + 0.005) return false;
+    await amPut(`orders/${orderId}`, { order_id: String(orderId), credit_status: "Approved" });
+    return String((await getOrder(orderId)).credit_status) === "Approved";
+  } catch (e) { return false; }
+}
+async function tellAmbassador(amb, removed, po) {   // store banner + the automatic email; returns {emailed} or {emailError}
+  const freed = removed.reduce((n, r) => n + r.qty * r.price, 0);
+  let left = Number(amb.a); try { const sp = await poSpend(amb, po || amb.po); left = sp.allowance - sp.spent; } catch (e) {}
+  const notes = readJson(path.join(DATA_DIR, "cut-notices.json"), {}), prev = notes[amb.id] && !notes[amb.id].seen ? notes[amb.id].removed : [];
+  notes[amb.id] = { at: new Date().toISOString(), removed: prev.concat(removed), freed: (notes[amb.id] && !notes[amb.id].seen ? notes[amb.id].freed : 0) + freed, seen: false };
+  writeJson(path.join(DATA_DIR, "cut-notices.json"), notes);
+  const tpl = readTemplates().templates.find(t => t.id === "cut-notice"), to = ambEmails(amb);
+  if (!tpl) return { emailError: "template missing" };
+  if (!to.length) return { emailError: "no email on file" };
+  if (!mailReady()) return { emailError: "Jon's Gmail isn't connected" };
+  const m = renderTemplate(tpl, amb, { removed_items: removed.map(r => `- ${r.desc || r.style}${r.color ? ", " + r.color : ""}, Size ${r.size}${r.qty > 1 ? " × " + r.qty : ""} (${money2(r.qty * r.price)})`).join("\n"),
+    freed: money2(freed), allowance_left: money2(Math.max(0, left)) });
+  try { await sendMail({ to, subject: m.subject, text: m.text, html: m.html }); return { emailed: true }; } catch (e) { return { emailError: e.message.slice(0, 160) }; }
+}
+function ambFor(id, self) { return liveRoster().find(r => r.id === id) || (self && self.id === id ? { ...self } : null); }
+function cutSlack(title, results) {
+  const ok = results.filter(r => r.status === "done"), man = results.filter(r => r.status === "manual"), bad = results.filter(r => r.status === "error");
+  const units = ok.reduce((n, r) => n + r.removed.reduce((m, x) => m + x.qty, 0), 0), freed = ok.reduce((n, r) => n + r.removed.reduce((m, x) => m + x.qty * x.price, 0), 0);
+  if (!results.length) return;
+  notify("cutrun", `${title}: ${ok.length} order${ok.length === 1 ? "" : "s"} done (${money2(freed)} freed up)${man.length ? `, ${man.length} to delete in AM` : ""}${bad.length ? `, ${bad.length} need a look` : ""}`, [
+    { type: "header", text: { type: "plain_text", text: title } },
+    fieldsBlock([["Orders done", String(ok.length)], ["Units removed", String(units)], ["Allowance freed", money2(freed)], ["Re-approved", String(ok.filter(r => r.approved).length)], ["Emails sent", String(ok.filter(r => r.emailed).length)], ["To delete in AM", String(man.length)]]),
+    ...(man.length ? [{ type: "section", text: { type: "mrkdwn", text: "*Delete these lines in AM, then Mark done on the Cut Products tab*\n" + slackEsc(man.map(r => `${r.amb} · order ${r.orderId}: ${r.removed.map(x => `${x.style} ${x.size}`).join(", ")}`).join("\n")) } }] : []),
+    ...(bad.length ? [{ type: "section", text: { type: "mrkdwn", text: "*Need a look*\n" + slackEsc(bad.map(r => `${r.amb} · order ${r.orderId}: ${r.error}`).join("\n")) } }] : []),
+  ], false, bad.length ? "#D93025" : man.length ? "#E0A100" : "#2D7A4B");
+}
+async function cutApply(orderIds, byName, self) {
+  const scan = await cutScan(self), want = new Set((orderIds || []).map(String)), results = [];
+  const tasks = readJson(CUT_TASKS(), []);
   const byAmb = new Map();
   for (const row of scan) if (row.orderId && want.has(row.orderId) && row.remove.length) { if (!byAmb.has(row.amb.id)) byAmb.set(row.amb.id, []); byAmb.get(row.amb.id).push(row); }
-  const tpl = readTemplates().templates.find(t => t.id === "cut-notice");
   for (const [ambId, rows] of byAmb) {
-    const amb = liveRoster().find(r => r.id === ambId); if (!amb) continue;
+    const amb = ambFor(ambId, self); if (!amb) continue;
     const done = [];
     for (const row of rows) {
-      try { done.push(await cutApplyOne(amb, row.orderId)); }
-      catch (e) { results.push({ amb: amb.n, orderId: row.orderId, ok: false, error: e.message.slice(0, 200) }); }
+      let r; try { r = await cutApplyOne(amb, row.orderId); } catch (e) { results.push({ status: "error", amb: amb.n, ambId, orderId: row.orderId, error: e.message.slice(0, 200), removed: [] }); continue; }
+      if (r.status === "manual") {   // AM refused: staff deletes these lines in AM, then marks the order done
+        const open = tasks.find(t => t.orderId === r.orderId && t.status === "open");
+        if (open) open.lines = r.removed; else tasks.unshift({ id: "CT-" + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 5), ambId, amb: amb.n, orderId: r.orderId, po: r.po, season: (seasonOfPo(r.po) || {}).label || "", lines: r.removed, status: "open", created: new Date().toISOString(), by: byName });
+        results.push({ status: "manual", amb: amb.n, ambId, orderId: r.orderId, removed: r.removed });
+      } else if (r.status === "done") { r.approved = r.wasPending ? await approveIfUnder(amb, r.orderId, r.po) : false; done.push(r); results.push({ status: "done", amb: amb.n, ambId, orderId: r.orderId, how: r.how, approved: r.approved, removed: r.removed }); }
     }
-    const removed = done.flatMap(d => d.removed);
-    for (const d of done) results.push({ amb: amb.n, ambId, orderId: d.orderId, ok: true, how: d.how, approved: d.approved, removed: d.removed });
     histCache.delete(ambKey(amb)); spentCache.delete(ambKey(amb)); seasonsCache = null;
-    if (!removed.length) continue;
-    const freed = removed.reduce((n, r) => n + r.qty * r.price, 0);
-    let left = Number(amb.a); try { const sp = await poSpend(amb, done.find(d => d.removed.length)?.po || amb.po); left = sp.allowance - sp.spent; } catch (e) {}
-    // remember it for the ambassador's store banner
-    const notes = readJson(path.join(DATA_DIR, "cut-notices.json"), {});
-    notes[ambId] = { at: new Date().toISOString(), removed, freed, seen: false };
-    writeJson(path.join(DATA_DIR, "cut-notices.json"), notes);
-    // email (automatic)
-    const to = ambEmails(amb);
-    if (tpl && to.length && mailReady()) {
-      const m = renderTemplate(tpl, amb, { removed_items: removed.map(r => `- ${r.desc || r.style}${r.color ? ", " + r.color : ""}, Size ${r.size}${r.qty > 1 ? " × " + r.qty : ""} (${money2(r.qty * r.price)})`).join("\n"),
-        freed: money2(freed), allowance_left: money2(Math.max(0, left)) });
-      try { await sendMail({ to, subject: m.subject, text: m.text, html: m.html }); results.filter(r => r.ambId === ambId).forEach(r => { r.emailed = true; }); }
-      catch (e) { results.filter(r => r.ambId === ambId).forEach(r => { r.emailError = e.message.slice(0, 160); }); }
-    } else results.filter(r => r.ambId === ambId).forEach(r => { r.emailError = !to.length ? "no email on file" : !mailReady() ? "Jon's Gmail isn't connected" : "template missing"; });
+    const removed = done.flatMap(d => d.removed);
+    if (removed.length) { const t = await tellAmbassador(amb, removed, done[0].po); results.filter(x => x.ambId === ambId && x.status === "done").forEach(x => Object.assign(x, t)); }
   }
+  writeJson(CUT_TASKS(), tasks.slice(0, 500));
   const run = { id: "CUT-" + Date.now().toString(36).toUpperCase(), at: new Date().toISOString(), by: byName, results };
   const runs = readJson(CUT_RUNS(), []); runs.unshift(run); writeJson(CUT_RUNS(), runs.slice(0, 50));
-  const ok = results.filter(r => r.ok), bad = results.filter(r => !r.ok), units = ok.reduce((n, r) => n + r.removed.reduce((m, x) => m + x.qty, 0), 0), freed = ok.reduce((n, r) => n + r.removed.reduce((m, x) => m + x.qty * x.price, 0), 0);
-  if (results.length) notify("cutrun", `Cut products removed from ${ok.length} ambassador order${ok.length === 1 ? "" : "s"} (${money2(freed)} freed up)${bad.length ? `, ${bad.length} need a look` : ""}`, [
-    { type: "header", text: { type: "plain_text", text: "Cut products removed from ambassador orders" } },
-    fieldsBlock([["Orders updated", String(ok.length)], ["Units removed", String(units)], ["Allowance freed", money2(freed)], ["Re-approved", String(ok.filter(r => r.approved).length)], ["Emails sent", String(ok.filter(r => r.emailed).length)], ["Need a look", String(bad.length)]]),
-    ...(bad.length ? [{ type: "section", text: { type: "mrkdwn", text: "*Need a look*\n" + slackEsc(bad.map(r => `${r.amb} · order ${r.orderId}: ${r.error}`).join("\n")) } }] : []),
-    ...(ok.some(r => r.emailError) ? [ctx("Not emailed: " + slackEsc(ok.filter(r => r.emailError).map(r => `${r.amb} (${r.emailError})`).join(", ")))] : []),
-  ], false, bad.length ? "#D93025" : "#2D7A4B");
+  cutSlack("Cut products: ambassador orders", results);
+  return run;
+}
+async function cutFinish(ids, byName, self) {   // staff deleted the lines in AM: check, re-approve, email, banner
+  const tasks = readJson(CUT_TASKS(), []), pick = tasks.filter(t => t.status === "open" && (!ids || !ids.length || ids.includes(t.id))), results = [];
+  const finishedByAmb = new Map();
+  for (const t of pick) {
+    const amb = ambFor(t.ambId, self);
+    try {
+      const o = await getOrder(t.orderId), now = o.order_items || [];
+      const still = t.lines.filter(l => lineLeft(now, l.itemId) > 0);
+      if (String(o.credit_status || "").toLowerCase() !== "cancelled" && still.length) { results.push({ status: "still", taskId: t.id, amb: t.amb, orderId: t.orderId, still }); continue; }
+      t.status = "done"; t.doneAt = new Date().toISOString(); t.doneBy = byName;
+      const approved = amb ? await approveIfUnder(amb, t.orderId, t.po) : false;
+      const r = { status: "done", taskId: t.id, amb: t.amb, ambId: t.ambId, orderId: t.orderId, how: "lines deleted in AM", approved, removed: t.lines };
+      results.push(r);
+      if (amb) { if (!finishedByAmb.has(t.ambId)) finishedByAmb.set(t.ambId, { amb, po: t.po, rs: [] }); finishedByAmb.get(t.ambId).rs.push(r); histCache.delete(ambKey(amb)); spentCache.delete(ambKey(amb)); }
+    } catch (e) { results.push({ status: "error", taskId: t.id, amb: t.amb, orderId: t.orderId, error: e.message.slice(0, 200), removed: [] }); }
+  }
+  seasonsCache = null;
+  writeJson(CUT_TASKS(), tasks);
+  for (const { amb, po, rs } of finishedByAmb.values()) { const told = await tellAmbassador(amb, rs.flatMap(r => r.removed), po); rs.forEach(r => Object.assign(r, told)); }
+  const run = { id: "CUT-" + Date.now().toString(36).toUpperCase(), at: new Date().toISOString(), by: byName, results, finish: true };
+  const runs = readJson(CUT_RUNS(), []); runs.unshift(run); writeJson(CUT_RUNS(), runs.slice(0, 50));
+  cutSlack("Cut products: finished after deleting in AM", results.filter(r => r.status !== "still"));
   return run;
 }
 
@@ -1638,14 +1668,17 @@ http.createServer(async (req, res) => {
         }
         if (action === "seen") { const f = path.join(DATA_DIR, "cut-notices.json"), notes = readJson(f, {}); if (me.id && notes[me.id]) { notes[me.id].seen = true; writeJson(f, notes); } return send(res, 200, { ok: true }); }
         if (!me.admin) return send(res, 403, { ok: false });
-        if (action === "get") return send(res, 200, { ok: true, ...readCut(), runs: readJson(CUT_RUNS(), []).slice(0, 10) });
+        if (action === "get") { const tasks = readJson(CUT_TASKS(), []);
+          return send(res, 200, { ok: true, ...readCut(), runs: readJson(CUT_RUNS(), []).slice(0, 10), tasks: tasks.filter(t => t.status === "open"), doneTasks: tasks.filter(t => t.status === "done").slice(0, 20) }); }
         if (action === "save") {
           const styles = [...new Set(String(body.text || "").toUpperCase().split(/[\s,;]+/).map(x => x.trim()).filter(x => /^[A-Z0-9][A-Z0-9-]{3,39}$/.test(x)))];
           writeJson(CUT_FILE(), { styles, updated: new Date().toISOString(), by: me.n });
           return send(res, 200, { ok: true, styles });
         }
-        if (action === "scan") return send(res, 200, { ok: true, orders: await cutScan() });
-        if (action === "apply") return send(res, 200, { ok: true, run: await cutApply(body.orderIds, me.n) });
+        const self = { id: me.id, n: me.n, e: me.e, a: me.a, amc: me.amc, po: me.po, pa: me.pa || {}, code: String(body.code || "").toUpperCase() };
+        if (action === "scan") return send(res, 200, { ok: true, orders: await cutScan(self) });
+        if (action === "apply") return send(res, 200, { ok: true, run: await cutApply(body.orderIds, me.n, self) });
+        if (action === "finish") return send(res, 200, { ok: true, run: await cutFinish(Array.isArray(body.ids) ? body.ids.map(String) : null, me.n, self), tasks: readJson(CUT_TASKS(), []).filter(t => t.status === "open") });
         return send(res, 404, { ok: false });
       } catch (e) {
         console.error(JSON.stringify({ event: "cut_error", action, error: e.message }));
