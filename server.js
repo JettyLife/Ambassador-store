@@ -536,8 +536,8 @@ const DEFAULT_TEMPLATES = [
     body: "Hi {first_name},\n\nWelcome to Jetty Ambassador, your own page for everything ambassador-related with Jetty.\n\nFrom your page you can:\n- Upload the photos and video you shoot for us\n- Request gear for an upcoming shoot\n- See your past orders and track shipments\n\nYour personal link (just for you, please don't share it):\n{link}\n\nSite password: {password}\n\nAny questions, just reply to this email.\n\nThanks,\nJon" },
   { id: "order-time", name: "It's Time to Order Again", subject: "It's time to order your {season} gear",
     body: "Hi {first_name},\n\nThe {season} ambassador store is open! You have {allowance} to put toward this season's gear.\n\nOrder here with your personal link (it's only for you):\n{link}\n\nSite password: {password}\n\nPlease place your order by {deadline}.\n\nThanks,\nJon" },
-  { id: "cut-notice", name: "Cut products removed (sent automatically)", subject: "A few items on your Jetty order are no longer being made",
-    body: "Hi {first_name},\n\nHeads up: these items from your ambassador order are no longer being made, so we've taken them off your order:\n\n{removed_items}\n\nThat frees up {freed} of your allowance. You now have {allowance_left} left to put toward something else.\n\nPick out replacements here:\n{link}\n\nSite password: {password}\n\nSorry for the switch-up. Any questions, just reply to this email.\n\nThanks,\nJon" },
+  { id: "cut-notice", name: "Cut products removed (sent automatically)", subject: "A few items on your Jetty order are no longer in production",
+    body: "Hi {first_name},\n\nHeads up: these items from your ambassador order are no longer in production, so we've taken them off your order:\n\n{removed_items}\n\nThat frees up {freed} of your allowance.\n\nTo pick out replacements, reach out to Jon (joncoen@jettylife.com) or Arlynn (arlynn@jettylife.com) and they'll help you find something that works.\n\nSorry for the switch-up.\n\nThanks,\nJon" },
   { id: "content", name: "Content reminder", subject: "Got any new Jetty shots?",
     body: "Hi {first_name},\n\nJust a reminder that you can upload photos and video from your shoots any time from your ambassador page, and request gear for upcoming shoots there too.\n\n{link}\n\nThanks,\nJon" },
 ];
@@ -1347,14 +1347,17 @@ async function tellAmbassador(amb, removed, po) {   // store banner + the automa
 function ambFor(id, self) { return liveRoster().find(r => r.id === id) || (self && self.id === id ? { ...self } : null); }
 function cutSlack(title, results) {
   const ok = results.filter(r => r.status === "done"), man = results.filter(r => r.status === "manual"), bad = results.filter(r => r.status === "error");
-  const units = ok.reduce((n, r) => n + r.removed.reduce((m, x) => m + x.qty, 0), 0), freed = ok.reduce((n, r) => n + r.removed.reduce((m, x) => m + x.qty * x.price, 0), 0);
   if (!results.length) return;
-  notify("cutrun", `${title}: ${ok.length} order${ok.length === 1 ? "" : "s"} done (${money2(freed)} freed up)${man.length ? `, ${man.length} to delete in AM` : ""}${bad.length ? `, ${bad.length} need a look` : ""}`, [
-    { type: "header", text: { type: "plain_text", text: title } },
-    fieldsBlock([["Orders done", String(ok.length)], ["Units removed", String(units)], ["Allowance freed", money2(freed)], ["Re-approved", String(ok.filter(r => r.approved).length)], ["Emails sent", String(ok.filter(r => r.emailed).length)], ["To delete in AM", String(man.length)]]),
-    ...(man.length ? [{ type: "section", text: { type: "mrkdwn", text: "*Delete these lines in AM, then Mark done on the Cut Products tab*\n" + slackEsc(man.map(r => `${r.amb} · order ${r.orderId}: ${r.removed.map(x => `${x.style} ${x.size}`).join(", ")}`).join("\n")) } }] : []),
-    ...(bad.length ? [{ type: "section", text: { type: "mrkdwn", text: "*Need a look*\n" + slackEsc(bad.map(r => `${r.amb} · order ${r.orderId}: ${r.error}`).join("\n")) } }] : []),
-  ], false, bad.length ? "#D93025" : man.length ? "#E0A100" : "#2D7A4B");
+  const freed = ok.reduce((n, r) => n + r.removed.reduce((m, x) => m + x.qty * x.price, 0), 0);
+  const item = x => `• ${x.desc || x.style}${x.color ? ", " + x.color : ""}, Size ${x.size}${x.qty > 1 ? " × " + x.qty : ""} (${x.style})`;
+  const orderBlock = (r, note) => ({ type: "section", text: { type: "mrkdwn", text: `*${slackEsc(r.amb)} · Order ${slackEsc(r.orderId)}*${note ? "  _" + note + "_" : ""}\n` + slackEsc(r.removed.map(item).join("\n")) } });
+  const blocks = [{ type: "header", text: { type: "plain_text", text: title } },
+    ...man.map(r => orderBlock(r, "delete these lines in AM, then Mark done")),
+    ...ok.map(r => orderBlock(r, `${r.how}${r.approved ? " · re-approved" : ""}${r.emailed ? " · ambassador emailed" : r.emailError ? " · not emailed: " + r.emailError : ""}`)),
+    ...bad.map(r => ({ type: "section", text: { type: "mrkdwn", text: `*${slackEsc(r.amb)} · Order ${slackEsc(r.orderId)}*  _needs a look_\n${slackEsc(r.error)}` } })),
+    ctx(`${ok.length} done · ${man.length} to delete in AM${bad.length ? ` · ${bad.length} need a look` : ""} · ${money2(freed)} allowance freed`)];
+  const first = man[0] || ok[0] || bad[0];
+  notify("cutrun", `${title}: ${first.amb} · Order ${first.orderId}${results.length > 1 ? ` (+${results.length - 1} more)` : ""}`, blocks.slice(0, 49), false, bad.length ? "#D93025" : man.length ? "#E0A100" : "#2D7A4B");
 }
 async function cutApply(orderIds, byName, self) {
   const scan = await cutScan(self), want = new Set((orderIds || []).map(String)), results = [];

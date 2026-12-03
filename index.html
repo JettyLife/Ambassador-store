@@ -2293,7 +2293,7 @@ function emailsPanel(){
         <p class="hint">{link} is each ambassador's own personal link. On a line by itself it becomes a button. Lines starting with "- " become bullets.</p>
         ${attachHTML(t)}
         <div class="rbtns"><button type="button" class="primary small" id="emSave"${EM.dirty ? "" : " disabled"}>${EM.dirty ? "Save changes" : "Saved"}</button>
-          ${["welcome","order-time","content"].includes(t.id) ? `<button type="button" class="link" id="emReset">Reset to original</button>` : `<button type="button" class="link" id="emDelete">Delete template</button>`}</div>
+          ${["welcome","order-time","content","cut-notice"].includes(t.id) ? `<button type="button" class="link" id="emReset">Reset to original</button>` : `<button type="button" class="link" id="emDelete">Delete template</button>`}</div>
         <h3 class="psec">Preview</h3>
         <label class="f"><span>Preview as</span><select id="em-sample">${(S.me.roster || []).map(r => `<option value="${esc(r.id)}"${r.id === EM.sample ? " selected" : ""}>${esc(r.n)}</option>`).join("")}</select></label>
         ${previewHTML()}
