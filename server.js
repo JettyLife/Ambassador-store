@@ -1345,19 +1345,44 @@ async function tellAmbassador(amb, removed, po) {   // store banner + the automa
   try { await sendMail({ to, subject: m.subject, text: m.text, html: m.html }); return { emailed: true }; } catch (e) { return { emailError: e.message.slice(0, 160) }; }
 }
 function ambFor(id, self) { return liveRoster().find(r => r.id === id) || (self && self.id === id ? { ...self } : null); }
-function cutSlack(title, results) {
+/* Slack for cut runs. With a bot token (Railway: SLACK_BOT_TOKEN + SLACK_CHANNEL_ID, the same Jetty Distro Bot) the site posts
+   one message and edits it in place as orders are marked done. Without one it posts through the webhook and never sends a
+   separate "finished" message: the original alert just stays as it was, and the Cut Products tab shows the result. */
+const SLACK_BOT = process.env.SLACK_BOT_TOKEN || "", SLACK_CH = process.env.SLACK_CHANNEL_ID || "";
+async function slackBot(method, body) {
+  const r = await fetch((process.env.SLACK_API_BASE || "https://slack.com/api/") + method, { method: "POST", headers: { Authorization: "Bearer " + SLACK_BOT, "Content-Type": "application/json; charset=utf-8" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({})); if (!j.ok) throw new Error(`Slack ${method}: ${j.error || r.status}`); return j;
+}
+function cutMessage(results) {
   const ok = results.filter(r => r.status === "done"), man = results.filter(r => r.status === "manual"), bad = results.filter(r => r.status === "error");
-  if (!results.length) return;
   const freed = ok.reduce((n, r) => n + r.removed.reduce((m, x) => m + x.qty * x.price, 0), 0);
   const item = x => `• ${x.desc || x.style}${x.color ? ", " + x.color : ""}, Size ${x.size}${x.qty > 1 ? " × " + x.qty : ""} (${x.style})`;
-  const orderBlock = (r, note) => ({ type: "section", text: { type: "mrkdwn", text: `*${slackEsc(r.amb)} · Order ${slackEsc(r.orderId)}*${note ? "  _" + note + "_" : ""}\n` + slackEsc(r.removed.map(item).join("\n")) } });
-  const blocks = [{ type: "header", text: { type: "plain_text", text: title } },
+  const orderBlock = (r, note, mark = "") => ({ type: "section", text: { type: "mrkdwn", text: `${mark}*${slackEsc(r.amb)} · Order ${slackEsc(r.orderId)}*${note ? "  _" + note + "_" : ""}\n` + slackEsc(r.removed.map(item).join("\n")) } });
+  const blocks = [{ type: "header", text: { type: "plain_text", text: man.length ? "Cut products: delete in AM" : "Cut products: all done" } },
     ...man.map(r => orderBlock(r, "delete these lines in AM, then Mark done")),
-    ...ok.map(r => orderBlock(r, `${r.how}${r.approved ? " · re-approved" : ""}${r.emailed ? " · ambassador emailed" : r.emailError ? " · not emailed: " + r.emailError : ""}`)),
+    ...ok.map(r => orderBlock(r, `${r.how}${r.approved ? " · re-approved" : ""}${r.emailed ? " · ambassador emailed" : r.emailError ? " · not emailed: " + r.emailError : ""}`, ":white_check_mark: ")),
     ...bad.map(r => ({ type: "section", text: { type: "mrkdwn", text: `*${slackEsc(r.amb)} · Order ${slackEsc(r.orderId)}*  _needs a look_\n${slackEsc(r.error)}` } })),
-    ctx(`${ok.length} done · ${man.length} to delete in AM${bad.length ? ` · ${bad.length} need a look` : ""} · ${money2(freed)} allowance freed`)];
+    ctx(`${ok.length} done · ${man.length} to delete in AM${bad.length ? ` · ${bad.length} need a look` : ""} · ${money2(freed)} allowance freed`)].slice(0, 49);
   const first = man[0] || ok[0] || bad[0];
-  notify("cutrun", `${title}: ${first.amb} · Order ${first.orderId}${results.length > 1 ? ` (+${results.length - 1} more)` : ""}`, blocks.slice(0, 49), false, bad.length ? "#D93025" : man.length ? "#E0A100" : "#2D7A4B");
+  return { text: `Cut products: ${first.amb} · Order ${first.orderId}${results.length > 1 ? ` (+${results.length - 1} more)` : ""}`, blocks, color: bad.length ? "#D93025" : man.length ? "#E0A100" : "#2D7A4B" };
+}
+async function cutSlackPost(results) {   // returns {channel, ts} when posted as the bot (so it can be edited later)
+  if (!results.length) return null;
+  const m = cutMessage(results);
+  if (SLACK_BOT && SLACK_CH) {
+    const tag = (SLACK_MENTIONS.cutrun || []).map(id => `<@${id}>`).join(" ");
+    try { const j = await slackBot("chat.postMessage", { channel: SLACK_CH, text: (tag ? tag + " " : "") + m.text, ...(tag ? { blocks: [{ type: "section", text: { type: "mrkdwn", text: tag } }] } : {}), attachments: [{ color: m.color, blocks: m.blocks }] });
+      return { channel: j.channel, ts: j.ts, tag }; } catch (e) { console.error(JSON.stringify({ event: "slack_bot_failed", error: e.message })); }
+  }
+  notify("cutrun", m.text, m.blocks, false, m.color);
+  return null;
+}
+async function cutSlackEdit(run) {   // re-draw the original alert with the latest status of each order (bot token only)
+  if (!run || !run.slack || !SLACK_BOT) return;
+  const m = cutMessage(run.results);
+  try { await slackBot("chat.update", { channel: run.slack.channel, ts: run.slack.ts, text: (run.slack.tag ? run.slack.tag + " " : "") + m.text,
+    ...(run.slack.tag ? { blocks: [{ type: "section", text: { type: "mrkdwn", text: run.slack.tag } }] } : {}), attachments: [{ color: m.color, blocks: m.blocks }] }); }
+  catch (e) { console.error(JSON.stringify({ event: "slack_update_failed", error: e.message })); }
 }
 async function cutApply(orderIds, byName, self) {
   const scan = await cutScan(self), want = new Set((orderIds || []).map(String)), results = [];
@@ -1379,10 +1404,11 @@ async function cutApply(orderIds, byName, self) {
     const removed = done.flatMap(d => d.removed);
     if (removed.length) { const t = await tellAmbassador(amb, removed, done[0].po); results.filter(x => x.ambId === ambId && x.status === "done").forEach(x => Object.assign(x, t)); }
   }
-  writeJson(CUT_TASKS(), tasks.slice(0, 500));
   const run = { id: "CUT-" + Date.now().toString(36).toUpperCase(), at: new Date().toISOString(), by: byName, results };
+  run.slack = await cutSlackPost(results);
+  for (const t of tasks) if (t.status === "open" && results.some(r => r.status === "manual" && r.orderId === t.orderId)) t.runId = run.id;
+  writeJson(CUT_TASKS(), tasks.slice(0, 500));
   const runs = readJson(CUT_RUNS(), []); runs.unshift(run); writeJson(CUT_RUNS(), runs.slice(0, 50));
-  cutSlack("Cut products: ambassador orders", results);
   return run;
 }
 async function cutFinish(ids, byName, self) {   // staff deleted the lines in AM: check, re-approve, email, banner
@@ -1405,8 +1431,17 @@ async function cutFinish(ids, byName, self) {   // staff deleted the lines in AM
   writeJson(CUT_TASKS(), tasks);
   for (const { amb, po, rs } of finishedByAmb.values()) { const told = await tellAmbassador(amb, rs.flatMap(r => r.removed), po); rs.forEach(r => Object.assign(r, told)); }
   const run = { id: "CUT-" + Date.now().toString(36).toUpperCase(), at: new Date().toISOString(), by: byName, results, finish: true };
-  const runs = readJson(CUT_RUNS(), []); runs.unshift(run); writeJson(CUT_RUNS(), runs.slice(0, 50));
-  cutSlack("Cut products: finished after deleting in AM", results.filter(r => r.status !== "still"));
+  const runs = readJson(CUT_RUNS(), []);
+  // no new Slack message: update the original alert(s) these orders came from
+  for (const r of results.filter(x => x.status === "done")) {
+    const t = tasks.find(x => x.id === r.taskId), orig = t && runs.find(x => x.id === t.runId);
+    if (!orig) continue;
+    const i = orig.results.findIndex(x => x.orderId === r.orderId && x.status === "manual");
+    if (i >= 0) orig.results[i] = { ...orig.results[i], status: "done", how: r.how, approved: r.approved, emailed: r.emailed, emailError: r.emailError };
+    orig.touched = true;
+  }
+  for (const orig of runs.filter(x => x.touched)) { delete orig.touched; await cutSlackEdit(orig); }
+  runs.unshift(run); writeJson(CUT_RUNS(), runs.slice(0, 50));
   return run;
 }
 
