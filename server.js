@@ -504,7 +504,7 @@ async function postSlack(text, blocks, attachments) {
 // Who gets @-mentioned per alert. Railway variable SLACK_MENTIONS overrides, e.g.
 // "requests:U0C9M2Q15GC;uploads:U0C9M2Q15GC;pending:U0C9M2Q15GC,UM3REF944;orders:" (Slack member IDs; Jon = U0C9M2Q15GC, Arlynn = U0BPU0W4BCK, Jerm = U4UAC501F, Tyler = UM3REF944)
 const SLACK_MENTIONS = (() => {
-  const m = { requests: ["U0C9M2Q15GC", "U0BPU0W4BCK"], uploads: ["U0C9M2Q15GC", "U0BPU0W4BCK"], pending: ["U0C9M2Q15GC", "U0BPU0W4BCK", "U4UAC501F"], orders: ["U0C9M2Q15GC", "U0BPU0W4BCK", "U4UAC501F"], cutrun: ["UM3REF944"], exchanges: ["UM3REF944", "U0BPU0W4BCK"] };
+  const m = { requests: ["U0C9M2Q15GC", "U0BPU0W4BCK"], uploads: ["U0C9M2Q15GC", "U0BPU0W4BCK"], pending: ["U0C9M2Q15GC", "U0BPU0W4BCK", "U4UAC501F"], orders: ["U0C9M2Q15GC", "U0BPU0W4BCK", "U4UAC501F"], cutrun: ["UM3REF944", "U0BPU0W4BCK"], exchanges: ["UM3REF944", "U0BPU0W4BCK"] };
   for (const part of String(process.env.SLACK_MENTIONS || "").split(";")) {
     const [k, v] = part.split(":"); if (!k || !(k.trim().toLowerCase() in m) || v === undefined) continue;
     m[k.trim().toLowerCase()] = v.split(",").map(x => x.trim()).filter(x => /^[UW][A-Z0-9]{6,}$/.test(x));
@@ -1330,12 +1330,9 @@ async function approveIfUnder(amb, orderId, po) {   // a Pending order that's no
     return String((await getOrder(orderId)).credit_status) === "Approved";
   } catch (e) { return false; }
 }
-async function tellAmbassador(amb, removed, po) {   // store banner + the automatic email; returns {emailed} or {emailError}
+async function tellAmbassador(amb, removed, po) {   // the automatic email; returns {emailed} or {emailError}
   const freed = removed.reduce((n, r) => n + r.qty * r.price, 0);
   let left = Number(amb.a); try { const sp = await poSpend(amb, po || amb.po); left = sp.allowance - sp.spent; } catch (e) {}
-  const notes = readJson(path.join(DATA_DIR, "cut-notices.json"), {}), prev = notes[amb.id] && !notes[amb.id].seen ? notes[amb.id].removed : [];
-  notes[amb.id] = { at: new Date().toISOString(), removed: prev.concat(removed), freed: (notes[amb.id] && !notes[amb.id].seen ? notes[amb.id].freed : 0) + freed, seen: false };
-  writeJson(path.join(DATA_DIR, "cut-notices.json"), notes);
   const tpl = readTemplates().templates.find(t => t.id === "cut-notice"), to = ambEmails(amb);
   if (!tpl) return { emailError: "template missing" };
   if (!to.length) return { emailError: "no email on file" };

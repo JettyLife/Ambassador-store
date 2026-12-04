@@ -2598,7 +2598,6 @@ async function loadCut(){
     let dropped = 0; for (const u of Object.keys(S.cart)) if (!BY_UPC[u] || cutHit(BY_UPC[u].p.s)) { delete S.cart[u]; dropped++; }
     if (dropped) { store.set(K("cart"), S.cart); setTimeout(() => toast(`${dropped} item${dropped === 1 ? " is" : "s are"} no longer being made and came out of your cart`), 600); }
   }
-  if (CUT.notice && !S.viewing) showCutNotice(CUT.notice);
 }
 function showCutNotice(n){
   const b = document.createElement("div"); b.className = "cutbar"; b.id = "cutBar";
