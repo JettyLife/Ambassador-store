@@ -1677,7 +1677,8 @@ http.createServer(async (req, res) => {
           const items = (Array.isArray(e.items) ? e.items : []).map(cleanGearItem).filter(Boolean).slice(0, 60);
           if (!items.length) return send(res, 400, { ok: false, error: "Add at least one item." });
           const date = /^\d{4}-\d{2}-\d{2}$/.test(String(e.date || "")) ? e.date : new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-          const rec = { ambId: amb.id, ambName: amb.n, date, type: GEAR_TYPES.includes(e.type) ? e.type : "Sample", by: clip(e.by, 60), note: clip(e.note, 1000), items };
+          const rec = { ambId: amb.id, ambName: amb.n, date, type: GEAR_TYPES.includes(e.type) ? e.type : "Sample", by: clip(e.by, 60), note: clip(e.note, 1000), items,
+            season: /^(SPR|SUM|FAL|HOL)\d{2}$/.test(String(e.season || "")) ? e.season : "" };   // "" = worked out from the style numbers
           let cur = e.id && list.find(g => g.id === String(e.id));
           if (cur) Object.assign(cur, rec, { updated: new Date().toISOString() });
           else { cur = { id: "XG-" + Date.now().toString(36).toUpperCase(), ...rec, created: new Date().toISOString(), createdBy: me.n }; list.unshift(cur); }

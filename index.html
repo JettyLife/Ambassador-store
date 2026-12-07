@@ -753,6 +753,8 @@ body.storemode>header.top,body.storemode>main,body.storemode>#soon{display:none!
 .cutorders{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}.cutord{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);cursor:pointer}
 .cutord.off{opacity:.75;cursor:default}.cutord ul{margin:6px 0 0;padding-left:18px;font-size:13.5px}.cutord small{color:var(--muted)}.cutord input{margin-top:4px}
 .cutbar{background:var(--warn-soft);border-bottom:1px solid var(--line);padding:12px 0;font-size:14px}.cutbar ul{margin:6px 0;padding-left:20px}
+.xgseason{margin-top:10px;border-top:1px dashed var(--line);padding-top:10px}.xghead{display:flex;align-items:center;gap:8px;margin-bottom:6px}.xghead .opill{margin-left:0}.xghead small{color:var(--muted);font-size:12px}
+.xgtag{color:var(--slate);font-weight:600}
 </style></head><body>
 <header class="top">
   <div class="band">
@@ -1404,16 +1406,18 @@ function orderHTML(o, ns){
 function seasonCard(s, ns){
   const key = (ns ? ns + "|" : "") + s.code;
   const a = s.allowance, pct = a ? Math.min(100, s.spent / a * 100) : 0, over = a && s.spent > a;
+  const gear = s.gear || [], gearN = gear.reduce((n, g) => n + g.items.reduce((m, i) => m + i.qty, 0), 0);
   const many = s.orders.length > 1, open = !many || profOpen === key;   // one order (or none): always shown; several: tap to open
   const head = `<span class="stitle"><b>${esc(s.label)}</b>${s.current ? `<em>Current season</em>` : ""}</span>
-      <span class="snums"><b>${money(s.spent)}</b>${a ? ` of ${money(a)}` : ""} retail</span>
+      ${!s.orders.length && gear.length ? `<span class="snums"><span class="xgtag">${gearN} extra gear item${gearN === 1 ? "" : "s"}</span></span>` : `<span class="snums"><b>${money(s.spent)}</b>${a ? ` of ${money(a)}` : ""} retail</span>`}
       ${a ? `<span class="meter${over ? " over" : ""}"><i class="used" style="width:${pct}%"></i></span>` : ""}
-      <span class="smeta">${s.orders.length} order${s.orders.length === 1 ? "" : "s"} · ${s.units} units${a ? (over ? ` · <span class="o">${money(s.spent - a)} over</span>` : ` · ${money(a - s.spent)} left`) : ""}
+      <span class="smeta">${!s.orders.length && gear.length ? "No orders this season" : `${s.orders.length} order${s.orders.length === 1 ? "" : "s"} · ${s.units} units${gearN ? ` · <span class="xgtag">+ ${gearN} extra gear</span>` : ""}`}${a ? (over ? ` · <span class="o">${money(s.spent - a)} over</span>` : ` · ${money(a - s.spent)} left`) : ""}
         ${many ? `<span class="spills">${s.orders.map(statusPill).join("")}</span>` : ""}</span>`;
   return `<article class="scard${open ? " open" : ""}${many ? "" : " single"}${s.current ? " cur" : ""}">
     ${many ? `<button type="button" class="shead" data-season="${esc(key)}" aria-expanded="${open}">${head}<span class="chev" aria-hidden="true">${open ? "−" : "+"}</span></button>`
            : `<div class="shead">${head}</div>`}
-    ${open ? `<div class="sbody">${s.orders.length ? s.orders.map(o => orderHTML(o, ns)).join("") : `<p class="hint">No orders yet this season.</p>`}</div>` : ""}
+    ${open ? `<div class="sbody">${s.orders.length ? s.orders.map(o => orderHTML(o, ns)).join("") : gear.length ? "" : `<p class="hint">No orders yet this season.</p>`}
+      ${gear.length ? `<div class="xgseason"><div class="xghead"><span class="opill op-ship">Extra gear</span><small>Not part of an order and not counted against the allowance</small></div>${gearListHTML(gear, false)}</div>` : ""}</div>` : ""}
   </article>`;
 }
 /* Staff (Jetty Admin): ambassador list in a left side panel; selecting one shows their seasons on the right */
@@ -1527,7 +1531,35 @@ function profileSidebar(){
         || `<p class="hint">${pq && !Array.isArray(SEAS.data) ? "Loading orders…" : "No match."}</p>`}</div></div>
   </aside>`;
 }
+/* Season of a style from its number: 0227… = Spring 2027 (month 01-04 Spring, 05-06 Summer, 07-10 Fall, 11-12 Holiday), S26… = Spring 2026, F25… = Fall 2025 */
+const SEASON_WORD = { SPR: "Spring", SUM: "Summer", FAL: "Fall", HOL: "Holiday" }, SEASON_ORDER = { SPR: 1, SUM: 2, FAL: 3, HOL: 4 };
+function styleSeason(style){
+  const st = String(style || "").toUpperCase();
+  let m = st.match(/^(\d{2})(\d{2})/);
+  if (m) { const mo = +m[1], k = mo <= 4 ? "SPR" : mo <= 6 ? "SUM" : mo <= 10 ? "FAL" : "HOL"; return k + m[2]; }
+  m = st.match(/^(SU|S|F|H)(\d{2})/); if (m) return ({ SU: "SUM", S: "SPR", F: "FAL", H: "HOL" })[m[1]] + m[2];
+  const p = PRODUCTS.find(x => x.s === style); if (p && p.season) { const w = p.season.split(" "); const k = Object.keys(SEASON_WORD).find(k => SEASON_WORD[k] === w[0]); if (k) return k + String(w[1]).slice(-2); }
+  return "";
+}
+const seasonMeta = code => ({ code, label: `${SEASON_WORD[code.slice(0, 3)]} 20${code.slice(3)}`, sort: Number(code.slice(3)) * 10 + SEASON_ORDER[code.slice(0, 3)] });
+function gearSeason(g){   // the entry's own pick, else the season most of its items belong to
+  if (g.season) return g.season;
+  const n = {}; g.items.forEach(i => { const k = styleSeason(i.style); if (k) n[k] = (n[k] || 0) + i.qty; });
+  return Object.keys(n).sort((a, b) => n[b] - n[a])[0] || "";
+}
+function withGear(seasons, gear){
+  if (!Array.isArray(gear) || !gear.length) return seasons;
+  const out = seasons.map(s => ({ ...s, gear: [] }));
+  for (const g of gear) {
+    const code = gearSeason(g) || "OTHER";
+    let s = out.find(x => x.code === code);
+    if (!s) { s = code === "OTHER" ? { code, label: "Other extra gear", sort: -1 } : seasonMeta(code); Object.assign(s, { orders: [], spent: 0, units: 0, allowance: null, gear: [] }); out.push(s); }
+    s.gear.push(g);
+  }
+  return out.sort((a, b) => b.sort - a.sort);
+}
 function seasonsHTML(seasons, ns){
+  seasons = withGear(seasons, ns && ns.startsWith("a:") ? XG.byAmb[ns.slice(2)] : XG.mine);
   const lifetime = seasons.reduce((t, s) => t + s.spent, 0), orders = seasons.reduce((t, s) => t + s.orders.length, 0);
   return `<div class="psum"><div><small>Seasons</small><b>${seasons.filter(s => s.orders.length).length}</b></div>
       <div><small>Orders</small><b>${orders}</b></div><div><small>Total retail value</small><b>${money(lifetime)}</b></div></div>
@@ -1562,8 +1594,7 @@ function myPanel(){
     : PROF.error ? `<p class="hint pload">We couldn't load your order history right now. Try again in a minute.</p>`
     : seasonsHTML(PROF.seasons || []);
   if (XG.mine === null) { XG.mine = "loading"; gearApi("list").then(j => { XG.mine = j.gear; }).catch(() => { XG.mine = []; }).finally(renderProfile); }
-  const extra = Array.isArray(XG.mine) && XG.mine.length ? `<h3 class="psec">Extra gear</h3><p class="hint">Samples and other gear we've sent you outside your allowance.</p>${gearListHTML(XG.mine, false)}` : "";
-  return `<div class="rhead"><h3 class="psec">Past Orders</h3><button type="button" class="alink" id="histRefresh" title="Get the latest status and tracking from our system">Refresh</button></div>` + orders + extra;
+  return `<div class="rhead"><h3 class="psec">Past Orders</h3><button type="button" class="alink" id="histRefresh" title="Get the latest status and tracking from our system">Refresh</button></div>` + orders;
 }
 /* ===== Extra gear: samples and gifts, recorded on the site only (never in AM, never against the allowance) ===== */
 let XG = { mine: null, byAmb: {}, all: null, form: null };
@@ -1581,7 +1612,7 @@ function gearItemHTML(it){
 }
 function gearListHTML(list, staff){
   if (!list.length) return `<p class="hint">Nothing logged yet.</p>`;
-  return `<div class="xglist">${list.map(g => `<div class="pord xg"><div class="pordh"><b>${esc(fmtDay(g.date))}</b><span class="opill op-ship">${esc(g.type)}</span>
+  return `<div class="xglist">${list.map(g => `<div class="pord xg"><div class="pordh"><b>${esc(fmtDay(g.date))}</b><span class="opill op-ship">${esc(g.type)}</span>${staff && gearSeason(g) ? `<small class="xgtag">${esc(seasonMeta(gearSeason(g)).label)}</small>` : ""}
       <span>${g.items.reduce((n, i) => n + i.qty, 0)} item${g.items.reduce((n, i) => n + i.qty, 0) === 1 ? "" : "s"}${g.by ? ` · from ${esc(g.by)}` : ""}</span>
       ${staff ? `<span class="xgact"><button type="button" class="link" data-xgedit="${esc(g.id)}">Edit</button><button type="button" class="link" data-xgdel="${esc(g.id)}">Delete</button></span>` : ""}</div>
       ${g.note ? `<p class="hint" style="margin:4px 0 6px">${esc(g.note)}</p>` : ""}${g.items.map(gearItemHTML).join("")}</div>`).join("")}</div>`;
@@ -1601,7 +1632,8 @@ function gearFormHTML(f){
   return `<form class="xgform" id="xgForm" novalidate>
     <div class="xgrow"><label class="f"><span>Date given</span><input type="date" id="xg-date" value="${esc(f.date)}"></label>
       <label class="f"><span>Type</span><select id="xg-type">${GEAR_TYPES.map(t => `<option${t === f.type ? " selected" : ""}>${t}</option>`).join("")}</select></label>
-      <label class="f"><span>Given by</span><input id="xg-by" value="${esc(f.by)}" placeholder="Tyler"></label></div>
+      <label class="f"><span>Given by</span><input id="xg-by" value="${esc(f.by)}" placeholder="Tyler"></label>
+      <label class="f"><span>Show under season</span><select id="xg-season"><option value="">${(() => { const k = gearSeason({ items: f.items }); return k ? "Auto: " + seasonMeta(k).label : "Auto (from the items)"; })()}</option>${xgSeasonOpts().map(k => `<option value="${k}"${f.season === k ? " selected" : ""}>${seasonMeta(k).label}</option>`).join("")}</select></label></div>
     <label class="f"><span>Items</span><input id="xg-q" value="${esc(f.q)}" placeholder="Search a product name or style number, or scan a tag" autocomplete="off"></label>
     ${sug.length ? `<div class="exsug">${sug.map(p => `<button type="button" class="exsugb" data-xgstyle="${esc(p.s)}">${exThumb({ style: p.s, img: p.img })}<span><b>${esc(p.d || p.s)}</b><small>${p.c ? esc(p.c) + " · " : ""}<span class="code">${esc(p.s)}</span>${p.season ? " · " + esc(p.season) : ""}</small></span></button>`).join("")}</div>` : ""}
     ${f.busy ? `<p class="hint">Finding sizes…</p>` : ""}
@@ -1629,7 +1661,8 @@ async function xgLookup(q){
   f.busy = false; xgRender();
 }
 function xgAdd(h){ const f = XG.form, cur = f.items.find(x => x.style === h.style && x.size === h.size); if (cur) cur.qty++; else f.items.push({ style: h.style, desc: h.desc, color: h.colorName || h.color, size: h.size, qty: 1, img: h.img || "" }); }
-function xgRead(){ const f = XG.form; if (!f || !$("xg-date")) return; f.date = $("xg-date").value; f.type = $("xg-type").value; f.by = $("xg-by").value; f.note = $("xg-note").value; }
+function xgRead(){ const f = XG.form; if (!f || !$("xg-date")) return; f.date = $("xg-date").value; f.type = $("xg-type").value; f.by = $("xg-by").value; f.note = $("xg-note").value; f.season = $("xg-season").value; }
+function xgSeasonOpts(){ const y = new Date().getFullYear() % 100, out = []; for (let yy = y + 1; yy >= y - 2; yy--) for (const k of ["HOL", "FAL", "SUM", "SPR"]) out.push(k + String(yy).padStart(2, "0")); return out; }
 function gearSearchItems(){   // extra gear in "Who ordered a product?"
   if (!Array.isArray(XG.all)) { if (XG.all === null && isStaff()) { XG.all = "loading"; gearApi("list").then(j => { XG.all = j.gear; }).catch(() => { XG.all = []; }).finally(renderProfile); } return []; }
   return XG.all.flatMap(g => g.items.map(it => ({ s: it.style, d: it.desc, c: it.color, z: it.size, q: it.qty, id: g.ambId, season: `Extra gear (${g.type}) ${fmtDay(g.date)}` })));
@@ -1639,7 +1672,7 @@ $("profBody").addEventListener("click", async e => {
   const nw = t.closest("[data-xgnew]"); if (nw) { const r = S.me.roster.find(x => x.id === nw.dataset.xgnew);
     XG.form = { ambId: nw.dataset.xgnew, date: localToday(), type: "Sample", by: store.get("jas:xgby") || "", note: "", items: [], q: "", sug: null, hits: null }; renderProfile(); setTimeout(() => $("xg-q")?.focus(), 30); return; }
   const ed = t.closest("[data-xgedit]"); if (ed) { const g = Object.values(XG.byAmb).flat().find(x => x && x.id === ed.dataset.xgedit); if (!g) return;
-    XG.form = { id: g.id, ambId: g.ambId, date: g.date, type: g.type, by: g.by || "", note: g.note || "", items: g.items.map(i => ({ ...i })), q: "", sug: null, hits: null }; renderProfile();
+    XG.form = { id: g.id, ambId: g.ambId, date: g.date, type: g.type, by: g.by || "", note: g.note || "", season: g.season || "", items: g.items.map(i => ({ ...i })), q: "", sug: null, hits: null }; renderProfile();
     $("xgForm")?.scrollIntoView({ behavior: "smooth", block: "center" }); return; }
   const dl = t.closest("[data-xgdel]"); if (dl) { if (!confirm("Delete this extra gear entry?")) return; try { await gearApi("delete", { id: dl.dataset.xgdel });
       for (const k in XG.byAmb) if (Array.isArray(XG.byAmb[k])) XG.byAmb[k] = XG.byAmb[k].filter(x => x.id !== dl.dataset.xgdel); XG.all = null; toast("Deleted"); } catch (x) { toast(x.message); } renderProfile(); return; }
@@ -1654,7 +1687,7 @@ $("profBody").addEventListener("click", async e => {
   if (t.id === "xg-save") {
     if (!f.items.length) { f.err = "Add at least one item."; renderProfile(); return; }
     f.saving = true; f.err = ""; renderProfile(); store.set("jas:xgby", f.by);
-    try { const j = await gearApi("save", { entry: { id: f.id, ambId: f.ambId, date: f.date, type: f.type, by: f.by, note: f.note, items: f.items } });
+    try { const j = await gearApi("save", { entry: { id: f.id, ambId: f.ambId, date: f.date, type: f.type, by: f.by, note: f.note, items: f.items, season: f.season || "" } });
       const l = XG.byAmb[f.ambId] = (XG.byAmb[f.ambId] || []).filter(x => x.id !== j.entry.id); l.unshift(j.entry); l.sort((a, b) => String(b.date).localeCompare(String(a.date)));
       XG.form = null; XG.all = null; toast("Extra gear saved"); }
     catch (x) { f.err = x.message; f.saving = false; }
