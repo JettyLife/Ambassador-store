@@ -800,7 +800,7 @@ body.storemode>header.top,body.storemode>main,body.storemode>#soon{display:none!
     <h2>In the meantime</h2>
     <div class="sooncards">
       <button type="button" class="sooncard" data-goto="upload"><b>Upload content</b><span>Send us the photos and video you've shot for Jetty.</span><em>Upload photos or video →</em></button>
-      <button type="button" class="sooncard" data-goto="requests"><b>Request gear for a shoot</b><span>Planning a shoot? Tell us where, when and what gear you need.</span><em>Make a request →</em></button>
+      <button type="button" class="sooncard" data-goto="requests"><b>Request gear for a shoot and/or travel</b><span>Planning a shoot or a trip? Tell us where, when and what gear you need.</span><em>Make a request →</em></button>
       <button type="button" class="sooncard" data-goto="orders"><b>Past orders</b><span>See what you've ordered in past seasons and track shipments.</span><em>View past orders →</em></button>
     </div>
     <p class="hint">Questions? Reach out to Jon Coen at <span style="user-select:all">joncoen@jettylife.com</span>.</p>
@@ -1424,7 +1424,7 @@ function seasonCard(s, ns){
 let ADM = { q: "", open: null, data: {} };
 const isStaff = () => !!(S.me && S.me.admin && Array.isArray(S.me.roster));
 let PTAB = "orders";
-const PTABS = [["info","My Info"],["orders","Past Orders"],["requests","Photo Gear Requests"],["upload","Upload Content"]];
+const PTABS = [["info","My Info"],["orders","Past Orders"],["requests","Request gear for a shoot and/or travel"],["upload","Upload Content"]];
 const STAFF_TABS = [["seasons","Orders by Season"],["exchanges","Exchanges"],["cut","Cut Products"],["emails","Email Templates"]];
 let SEAS = { data: null, pick: null, sort: "n", prod: "" };
 const prodName = st => { const p = PRODUCTS.find(x => x.s === st); return p ? `${p.d} – ${p.c}` : ""; };
@@ -2042,7 +2042,7 @@ function reqCard(r, staff){
           : `<button type="button" class="link" data-reqdelask="${esc(r.id)}">Delete</button>`}<select class="rstat" data-req="${esc(r.id)}" aria-label="Status">${["Open","Sent","Done","Declined"].map(s => `<option${s===r.status?" selected":""}>${s}</option>`).join("")}</select></span>`
         : `<span class="rpill">${esc(r.status === "Open" ? "Submitted" : r.status)}</span>`}</div>
     <dl class="rdl"><dt>Need by</dt><dd>${fmtDate(r.needBy)}</dd>
-      ${r.shootDate ? `<dt>Shoot date</dt><dd>${fmtDate(r.shootDate)}</dd>` : ""}
+      ${r.shootDate ? `<dt>Shoot/travel date</dt><dd>${fmtDate(r.shootDate)}</dd>` : ""}
       <dt>Gear</dt><dd>${gear.map(esc).join(", ")}</dd>
       ${r.sizes ? `<dt>Sizes</dt><dd>${esc(r.sizes)}</dd>` : ""}
       ${r.notes ? `<dt>Notes</dt><dd>${esc(r.notes)}</dd>` : ""}
@@ -2052,8 +2052,8 @@ function reqCard(r, staff){
 function reqForm(){
   const d = REQ.draft, today = new Date().toISOString().slice(0,10);
   return `<form class="rform" id="reqForm" novalidate>
-    <h4>Request gear for a shoot</h4>
-    <label class="f"><span>Where is the shoot taking place? *</span><input id="rq-location" value="${esc(d.location||"")}" placeholder="e.g. Holgate jetty, LBI"></label>
+    <h4>Request gear for a shoot and/or travel</h4>
+    <label class="f"><span>Where is the shoot or trip? *</span><input id="rq-location" value="${esc(d.location||"")}" placeholder="e.g. Holgate jetty, LBI"></label>
     <fieldset class="rgear"><legend>What gear do you need? *</legend>
       ${GEAR.map(g => `<label class="chk"><input type="checkbox" data-gear="${esc(g)}"${d.gear.includes(g)?" checked":""}><span>${esc(g)}</span></label>`).join("")}
       <label class="chk"><input type="checkbox" id="rq-otherchk"${d.otherOn?" checked":""}><span>Other</span></label>
@@ -2062,7 +2062,7 @@ function reqForm(){
     <label class="f"><span>Sizes</span><input id="rq-sizes" value="${esc(d.sizes||"")}" placeholder="e.g. Tees M and L, Boardshorts 32"></label>
     <div class="rdates">
       <label class="f"><span>Need it by *</span><input type="date" id="rq-needBy" min="${today}" value="${esc(d.needBy||"")}"></label>
-      <label class="f"><span>Shoot date</span><input type="date" id="rq-shootDate" min="${today}" value="${esc(d.shootDate||"")}"></label>
+      <label class="f"><span>Shoot or travel date</span><input type="date" id="rq-shootDate" min="${today}" value="${esc(d.shootDate||"")}"></label>
     </div>
     <label class="f"><span>Notes</span><textarea id="rq-notes" placeholder="Who's modeling, the look you're going for, anything else">${esc(d.notes||"")}</textarea></label>
     ${REQ.err ? `<div class="note">${esc(REQ.err)}</div>` : ""}
@@ -2073,8 +2073,8 @@ function reqForm(){
 function requestsSection(){
   if (REQ.mine === null) { REQ.mine = "loading"; loadMyRequests(); }
   const mine = Array.isArray(REQ.mine) ? REQ.mine : [];
-  return `<section class="rsec"><div class="rhead"><h3 class="psec">Photo Gear Requests</h3>
-      ${REQ.form ? "" : `<button type="button" class="primary small" id="rq-open">Request gear for a shoot</button>`}</div>
+  return `<section class="rsec"><div class="rhead"><h3 class="psec">Request gear for a shoot and/or travel</h3>
+      ${REQ.form ? "" : `<button type="button" class="primary small" id="rq-open">Request gear for a shoot and/or travel</button>`}</div>
     ${REQ.done ? `<div class="okbox"><b>Request sent</b>We've got it. We'll reach out about getting you the gear.</div>` : ""}
     ${REQ.form ? reqForm() : ""}
     ${REQ.mine === "loading" ? `<p class="hint">Loading your requests…</p>` : REQ.mine && REQ.mine.error ? `<p class="hint">Couldn't load your requests.</p>`
@@ -2101,8 +2101,8 @@ function staffRequestsPanel(){
   if (REQ.all === null) { REQ.all = "loading"; loadAllRequests(); }
   const all = Array.isArray(REQ.all) ? REQ.all : [];
   const shown = all.filter(r => REQ.filter === "All" || r.status === REQ.filter);
-  return `<div class="ambh"><div class="pwho"><span class="av big dark">↗</span><div><small>All ambassadors</small><h2>Photo Gear Requests</h2>
-      <p class="hint">Photoshoot gear requests from every ambassador, newest first.</p></div></div></div>
+  return `<div class="ambh"><div class="pwho"><span class="av big dark">↗</span><div><small>All ambassadors</small><h2>Gear Requests for Shoots and Travel</h2>
+      <p class="hint">Gear requests for shoots and travel from every ambassador, newest first.</p></div></div></div>
     ${mailBar()}
     ${Array.isArray(REQ.all) && REQ.all.length ? `<div class="rclear">${REQ.clearAsk
       ? `Delete all ${REQ.all.length} requests for everyone? This can't be undone. <button type="button" class="link" id="reqClearYes">Yes, delete all</button> <button type="button" class="link" id="reqClearNo">Cancel</button>`
@@ -2313,7 +2313,7 @@ function emailsPanel(){
   if (EM.data.error) return head + `<p class="hint pload">${esc(EM.data.error)}</p>`;
   const d = EM.data, t = EM.draft || {}, list = emRecipients(), pickedN = EM.picked.size;
   const mail = d.mail.ready ? `<div class="gconn on"><div><b>Sends from:</b> ${esc(d.mail.from)} (Jon's Gmail)</div></div>`
-    : `<div class="gconn"><div><b>Email isn't connected.</b> Connect Jon's Gmail under Photo Gear Requests before sending.</div></div>`;
+    : `<div class="gconn"><div><b>Email isn't connected.</b> Connect Jon's Gmail under Gear Requests before sending.</div></div>`;
   return head + mail + (d.passwordSet ? "" : `<div class="note">No site password is set, so {password} will show "(no password set)".</div>`) + `
     <div class="emgrid">
       <div class="emlist">${d.templates.map(x => `<button type="button" class="emt${x.id === EM.sel ? " on" : ""}" data-tpl="${esc(x.id)}"><b>${esc(x.name)}</b><small>${esc(x.subject)}</small></button>`).join("")}

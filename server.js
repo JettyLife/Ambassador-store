@@ -622,8 +622,8 @@ function newRequest(me, f) {
   const gearTxt = r.gear.concat(r.other ? ["Other: " + r.other] : []).join(", ");
   notify("requests", `${r.test ? "[TEST] " : ""}Gear request from ${r.who.n}: need by ${sDate(r.needBy)}`, [
     { type: "header", text: { type: "plain_text", text: `${r.test ? "[TEST] " : ""}Photo gear request` } },
-    { type: "section", text: { type: "mrkdwn", text: `*${slackEsc(r.who.n)}* needs gear for a shoot at *${slackEsc(r.location)}*` } },
-    fieldsBlock([["Need by", sDate(r.needBy)], ["Shoot date", sDate(r.shootDate)], ["Gear", gearTxt], ["Sizes", r.sizes], ["Email", r.who.e], ["AM customer", r.who.amc]]),
+    { type: "section", text: { type: "mrkdwn", text: `*${slackEsc(r.who.n)}* needs gear for a shoot or trip at *${slackEsc(r.location)}*` } },
+    fieldsBlock([["Need by", sDate(r.needBy)], ["Shoot/travel date", sDate(r.shootDate)], ["Gear", gearTxt], ["Sizes", r.sizes], ["Email", r.who.e], ["AM customer", r.who.amc]]),
     ...(r.notes ? [{ type: "section", text: { type: "mrkdwn", text: `*Notes*\n${slackEsc(r.notes)}` } }] : []),
     { type: "actions", elements: [{ type: "button", style: "primary", text: { type: "plain_text", text: "Open request" }, url: `${SITE()}/#${r.id}` }] },
     ctx(`Request ${r.id} · Opens in Jetty Ambassador on a device where the Jetty Admin link has been used`),
@@ -748,10 +748,10 @@ const escH = v => String(v ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": 
 function gearRequestEmail(r, site) {
   const nice = d => d ? new Date(d + "T12:00:00").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" }) : "";
   const gear = r.gear.concat(r.other ? ["Other: " + r.other] : []).join(", ");
-  const rows = [["Ambassador", r.who.n], ["Email", r.who.e], ["AM customer", r.who.amc], ["Shoot location", r.location], ["Need gear by", nice(r.needBy)],
-    ["Shoot date", nice(r.shootDate)], ["Gear", gear], ["Sizes", r.sizes], ["Notes", r.notes], ["Request ID", r.id]].filter(x => x[1]);
+  const rows = [["Ambassador", r.who.n], ["Email", r.who.e], ["AM customer", r.who.amc], ["Shoot/trip location", r.location], ["Need gear by", nice(r.needBy)],
+    ["Shoot/travel date", nice(r.shootDate)], ["Gear", gear], ["Sizes", r.sizes], ["Notes", r.notes], ["Request ID", r.id]].filter(x => x[1]);
   const subject = `${r.test ? "[TEST] " : ""}Gear request: ${r.who.n} – need by ${nice(r.needBy)}`;
-  const text = `New photoshoot gear request${r.test ? " (TEST)" : ""}\n\n` + rows.map(([k, v]) => `${k}: ${v}`).join("\n")
+  const text = `New gear request (shoot or travel)${r.test ? " (TEST)" : ""}\n\n` + rows.map(([k, v]) => `${k}: ${v}`).join("\n")
     + `\n\nManage it in Jetty Ambassador: Jetty Admin profile → Photo Gear Requests\n${site}`;
   const html = `<div style="font-family:Arial,sans-serif;font-size:14px;color:#0d0f10;max-width:560px">
     <div style="background:#43575E;color:#fff;padding:14px 18px;font-weight:bold;letter-spacing:.06em">JETTY AMBASSADOR · GEAR REQUEST${r.test ? " (TEST)" : ""}</div>
@@ -1884,7 +1884,7 @@ http.createServer(async (req, res) => {
           return send(res, 200, { ok: true, to: ambEmails(sample), name: sample.n, ...renderTemplate(t, sample) });
         }
         if (action === "send") {
-          if (!mailReady()) return send(res, 503, { ok: false, error: "Connect Jon's Gmail first (Photo Gear Requests → Jon's Gmail → Connect)." });
+          if (!mailReady()) return send(res, 503, { ok: false, error: "Connect Jon's Gmail first (Gear Requests → Jon's Gmail → Connect)." });
           const t = d.templates.find(x => x.id === body.id); if (!t) return send(res, 404, { ok: false, error: "Save the template first." });
           if (body.test) {     // test: rendered for one ambassador but delivered to the given address (default: the sender)
             const to = clip(body.testTo || mailSaved()?.email || MAIL_FROM, 200); const m = renderTemplate(t, sample);
